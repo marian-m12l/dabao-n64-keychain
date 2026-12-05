@@ -2,26 +2,23 @@
 # bao_flash.sh: Unified build and flash tool for the Dabao SDK
 #
 # Usage:
-#   ./bao_flash.sh build <example>                         Build only
-#   BAO_MMU=1 ./bao_flash.sh build <example>               Build with the MMU sandbox
-#                                                          (also when examples/<example>/bao_mmu exists)
-#   ./bao_flash.sh flash <port> <example>                  Flash (normal, bootwait on)
-#   ./bao_flash.sh flash <port> <example> --persistent     Flash + auto-run on reset
-#   ./bao_flash.sh flash <port> <example> --icsp <dtr>     Zero-button via DTR reset
-#   ./bao_flash.sh flash <port> <example> --icsp-single    Single-port ICSP
-#   ./bao_flash.sh run <port> <example>                    Build + flash in one shot
-#   ./bao_flash.sh run <port> <example> --persistent       Build + flash persistent
-#   ./bao_flash.sh run <port> <example> --icsp <dtr>       Build + flash ICSP
-#   ./bao_flash.sh run <port> <example> --icsp-single      Build + flash single-port ICSP
-#   ./bao_flash.sh list                                    List available examples
+#   ./bao_flash.sh build                                   Build only
+#   ./bao_flash.sh flash <port>                            Flash (normal, bootwait on)
+#   ./bao_flash.sh flash <port>           --persistent     Flash + auto-run on reset
+#   ./bao_flash.sh flash <port>           --icsp <dtr>     Zero-button via DTR reset
+#   ./bao_flash.sh flash <port>           --icsp-single    Single-port ICSP
+#   ./bao_flash.sh run <port>                              Build + flash in one shot
+#   ./bao_flash.sh run <port>           --persistent       Build + flash persistent
+#   ./bao_flash.sh run <port>           --icsp <dtr>       Build + flash ICSP
+#   ./bao_flash.sh run <port>           --icsp-single      Build + flash single-port ICSP
 #
 # Examples:
-#   ./bao_flash.sh build blink
-#   ./bao_flash.sh flash /dev/ttyACM0 blink
-#   ./bao_flash.sh flash /dev/ttyACM0 blink --persistent
-#   ./bao_flash.sh flash /dev/ttyACM0 blink --icsp /dev/ttyUSB0
-#   ./bao_flash.sh flash /dev/ttyUSB0 blink --icsp-single
-#   ./bao_flash.sh run /dev/ttyACM0 hello_uart
+#   ./bao_flash.sh build
+#   ./bao_flash.sh flash /dev/ttyACM0
+#   ./bao_flash.sh flash /dev/ttyACM0 --persistent
+#   ./bao_flash.sh flash /dev/ttyACM0 --icsp /dev/ttyUSB0
+#   ./bao_flash.sh flash /dev/ttyUSB0 --icsp-single
+#   ./bao_flash.sh run /dev/ttyACM0
 
 set -e
 
@@ -166,11 +163,9 @@ usage() {
     echo "bao_flash.sh: Dabao SDK build and flash tool"
     echo ""
     echo "Usage:"
-    echo "  ./bao_flash.sh build <example>"
-    echo "  ./bao_flash.sh flash <port> <example> [--persistent|--icsp <dtr>|--icsp-single]"
-    echo "  ./bao_flash.sh run   <port> <example> [--persistent|--icsp <dtr>|--icsp-single]"
-    echo "  ./bao_flash.sh verify"
-    echo "  ./bao_flash.sh list"
+    echo "  ./bao_flash.sh build"
+    echo "  ./bao_flash.sh flash <port> [--persistent|--icsp <dtr>|--icsp-single]"
+    echo "  ./bao_flash.sh run   <port> [--persistent|--icsp <dtr>|--icsp-single]"
     echo ""
     echo "Flash modes:"
     echo "  (default)       Normal flash, bootwait on. Press RESET to re-enter boot1."
@@ -179,43 +174,16 @@ usage() {
     echo "  --icsp-single   Single-port ICSP. CP2104 DTR+TX/RX, no USB cable needed."
     echo ""
     echo "Examples:"
-    echo "  ./bao_flash.sh build blink"
-    echo "  ./bao_flash.sh flash /dev/ttyACM0 blink"
-    echo "  ./bao_flash.sh run /dev/ttyACM0 hello_uart --persistent"
-    echo "  ./bao_flash.sh run /dev/ttyACM0 blink --icsp /dev/ttyUSB0"
-    exit 0
-}
-
-list_examples() {
-    local found
-    local d
-
-    echo "Available examples:"
-
-    if [ ! -d examples ]; then
-        echo "  No examples directory found."
-        exit 1
-    fi
-
-    found=0
-
-    for d in examples/*/; do
-        if [ -d "$d" ]; then
-            echo "  $(basename "$d")"
-            found=1
-        fi
-    done
-
-    if [ "$found" -eq 0 ]; then
-        echo "  No examples found."
-    fi
-
+    echo "  ./bao_flash.sh build"
+    echo "  ./bao_flash.sh flash /dev/ttyACM0"
+    echo "  ./bao_flash.sh run /dev/ttyACM0 --persistent"
+    echo "  ./bao_flash.sh run /dev/ttyACM0 --icsp /dev/ttyUSB0"
     exit 0
 }
 
 do_build() {
-    local EXAMPLE="$1"
-    local EXAMPLE_DIR="examples/$EXAMPLE"
+    local EXAMPLE="firmware"
+    local EXAMPLE_DIR="$EXAMPLE"
     local MAIN_SRC=""
     local EXTRA_OBJS=""
     local SDK_OBJS=""
@@ -225,11 +193,6 @@ do_build() {
     if [ ! -d "$EXAMPLE_DIR" ]; then
         echo "Error: example \"$EXAMPLE\" not found in examples/"
         exit 1
-    fi
-
-    if [ "${BAO_MMU:-}" = "1" ] || [ -f "$EXAMPLE_DIR/bao_mmu" ]; then
-        do_build_mmu "$EXAMPLE"
-        return
     fi
 
     echo ""
@@ -331,130 +294,13 @@ do_build() {
     echo ""
 }
 
-# ---- BAO_MMU sandbox build ----
-# BAO_MMU=1 in the environment, or a file named bao_mmu in the example's
-# folder, selects it. main runs in supervisor mode under an identity mapped
-# Sv32 page table (src/mmu/bao_mmu.c). The drivers that reach the SCE, the
-# RRAM controller, the CGU, the WDT or the RTC are compiled as machine mode
-# objects (msvc_*.o) with their functions renamed by bao_mmu_mside.h, and
-# supervisor code reaches them through the ecall stubs in bao_mmu_stubs.S.
-# Without BAO_MMU nothing here runs and do_build is unchanged.
-
-MMU_MSIDE_SRCS="
-    src/bao1x/hardware_sha/sha.c
-    src/bao1x/hardware_sha/sha_stream.c
-    src/bao1x/hardware_aes/aes.c
-    src/bao1x/hardware_trng/trng.c
-    src/bao1x/hardware_pke/pke.c
-    src/bao1x/hardware_pke/pke_ecc.c
-    src/bao1x/hardware_alu/alu.c
-    src/bao1x/hardware_sign/ecdsa.c
-    src/bao1x/hardware_sign/ed25519.c
-    src/bao1x/hardware_rram/rram.c
-    src/bao1x/hardware_wdt/wdt.c
-    src/bao1x/hardware_rtc/rtc.c
-    src/bao1x/hardware_power/power.c
-    src/mmu/bao_mmu.c
-"
-
-do_build_mmu() {
-    local EXAMPLE="$1"
-    local EXAMPLE_DIR="examples/$EXAMPLE"
-    local MAIN_SRC=""
-    local EXTRA_OBJS=""
-    local SDK_OBJS=""
-    local MCFLAGS="$CFLAGS -DBAO_MMU=1"
-    local MINC="$INC -Isrc/mmu"
-    local f
-    local obj
-    local side
-
-    echo ""
-    echo "============================================"
-    echo "  Building: $EXAMPLE (BAO_MMU sandbox)"
-    echo "============================================"
-    echo ""
-
-    mkdir -p build
-
-    echo "[0/4] Checking $EXAMPLE for forbidden addresses ..."
-    python3 tools/audit_addresses.py "$EXAMPLE_DIR" || exit 1
-
-    echo "[1/4] Assembling startup and service stubs ..."
-    ${CROSS}gcc $ARCH -g -DBAO_MMU=1 -c -o build/mmu_crt0.o src/runtime/crt0_mmu.S
-    ${CROSS}gcc $ARCH -g -DBAO_MMU=1 -Isrc/mmu -c -o build/mmu_stubs.o src/mmu/bao_mmu_stubs.S
-
-    echo "[2/4] Compiling SDK (machine mode drivers as msvc_*.o) ..."
-    for f in $SDK_SRCS src/mmu/bao_mmu.c; do
-        side="mmu_s"
-        case "$MMU_MSIDE_SRCS" in
-            *"$f"*) side="msvc" ;;
-        esac
-        obj="${f%.c}.o"
-        obj="build/${side}_${obj//\//_}"
-
-        if [ "$side" = "msvc" ]; then
-            ${CROSS}gcc $ARCH $MCFLAGS $MINC -include src/mmu/bao_mmu_mside.h -c -o "$obj" "$f"
-        else
-            ${CROSS}gcc $ARCH $MCFLAGS $MINC -c -o "$obj" "$f"
-        fi
-
-        SDK_OBJS="$SDK_OBJS $obj"
-    done
-
-    echo "[3/4] Compiling $EXAMPLE ..."
-
-    for f in "$EXAMPLE_DIR"/*.c; do
-        if [ -f "$f" ]; then
-            MAIN_SRC="$f"
-            break
-        fi
-    done
-
-    if [ -z "$MAIN_SRC" ]; then
-        echo "Error: no .c file found in $EXAMPLE_DIR"
-        exit 1
-    fi
-
-    ${CROSS}gcc $ARCH $MCFLAGS $MINC -c -o build/mmu_main.o "$MAIN_SRC"
-
-    if [ "$EXAMPLE" = "fatfs" ] || grep -q -e '"ff.h"' -e '"diskio.h"' "$MAIN_SRC"; then
-        echo "       Compiling FatFS ..."
-        ${CROSS}gcc $ARCH $MCFLAGS $MINC -Ithird_party/fatfs -c -o build/mmu_ff.o third_party/fatfs/ff.c
-        ${CROSS}gcc $ARCH $MCFLAGS $MINC -Ithird_party/fatfs -c -o build/mmu_diskio.o third_party/fatfs/diskio.c
-        EXTRA_OBJS="build/mmu_ff.o build/mmu_diskio.o"
-    fi
-
-    echo "[4/4] Linking $EXAMPLE.uf2 ..."
-    ${CROSS}gcc $ARCH -T bao1x_mmu.ld -nostdlib -nostartfiles -Wl,--gc-sections \
-        -o "build/${EXAMPLE}.elf" \
-        build/mmu_crt0.o \
-        build/mmu_stubs.o \
-        $SDK_OBJS \
-        build/mmu_main.o \
-        $EXTRA_OBJS \
-        -lgcc
-
-    ${CROSS}objcopy -O binary "build/${EXAMPLE}.elf" "build/${EXAMPLE}.bin"
-
-    python3 tools/sign_and_uf2.py "build/${EXAMPLE}.bin" "build/${EXAMPLE}.uf2" 0x60060000 0xa7d76373
-
-    echo ""
-    ${CROSS}size "build/${EXAMPLE}.elf"
-    echo ""
-    echo "============================================"
-    echo "  BUILD SUCCESS: build/${EXAMPLE}.uf2 (BAO_MMU sandbox)"
-    echo "============================================"
-    echo ""
-}
-
 do_flash() {
     local PORT="$1"
-    local EXAMPLE="$2"
+    local EXAMPLE="firmware"
     local UF2
     local DTR_PORT
 
-    shift 2
+    shift
 
     UF2="build/${EXAMPLE}.uf2"
 
@@ -499,10 +345,6 @@ do_flash() {
     python3 tools/serial_flash.py "$PORT" "$UF2"
 }
 
-do_verify() {
-    python3 tools/sevs/verify.py
-}
-
 # ---- Main ----
 
 if [ $# -eq 0 ]; then
@@ -514,35 +356,24 @@ shift
 
 case "$CMD" in
     build)
-        if [ -z "$1" ]; then
-            echo "Usage: ./bao_flash.sh build <example>"
-            exit 1
-        fi
-        do_build "$1"
+        do_build
         ;;
     flash)
-        if [ -z "$2" ]; then
-            echo "Usage: ./bao_flash.sh flash <port> <example> [--persistent|--icsp <dtr>|--icsp-single]"
+        if [ -z "$1" ]; then
+            echo "Usage: ./bao_flash.sh flash <port> [--persistent|--icsp <dtr>|--icsp-single]"
             exit 1
         fi
         do_flash "$@"
         ;;
     run)
-        if [ -z "$2" ]; then
-            echo "Usage: ./bao_flash.sh run <port> <example> [--persistent|--icsp <dtr>|--icsp-single]"
+        if [ -z "$1" ]; then
+            echo "Usage: ./bao_flash.sh run <port> [--persistent|--icsp <dtr>|--icsp-single]"
             exit 1
         fi
         PORT="$1"
-        EXAMPLE="$2"
-        shift 2
-        do_build "$EXAMPLE"
-        do_flash "$PORT" "$EXAMPLE" "$@"
-        ;;
-    list)
-        list_examples
-        ;;
-    verify)
-        do_verify
+        shift
+        do_build
+        do_flash "$PORT" "$@"
         ;;
     *)
         echo "Unknown command: $CMD"

@@ -1,0 +1,48 @@
+#include <string.h>
+#include <stdint.h>
+#include <libdragon.h>
+
+#include "joybus.h"
+
+int port_keychain = -1;
+
+int main(void)
+{
+	display_init(RESOLUTION_320x240, DEPTH_32_BPP, 2, GAMMA_NONE, ANTIALIAS_RESAMPLE);
+	console_init();
+
+	printf("Dabao Keychain ROM\n\n");
+	console_render();
+
+    joypad_init();
+	while (true) {
+		joypad_poll();
+        joypad_buttons_t pressed = joypad_get_buttons_pressed(JOYPAD_PORT_1);
+
+        if (pressed.a) {
+            // Probe controller ports 2-4 to locate keychain
+            JOYPAD_PORT_FOREACH (port)
+            {
+                if (port != JOYPAD_PORT_1) {
+                    uint8_t tx[1] = { JOYBUS_COMMAND_ID_IDENTIFY };
+                    uint8_t rx[3];
+                    joybus_exec_cmd(port, 1, 3, tx, rx);
+                    printf("rx: 0x%02X 0x%02X 0x%02X\n", rx[0], rx[1], rx[2]);
+                    // Keychain ID is 0xdaba00
+                    if (rx[0] == 0xda && rx[1] == 0xba && rx[2] == 0x00) {
+                        port_keychain = port;
+                        printf("Keychain port #%d\n", port);
+                    }
+                }
+            }
+            printf("\n");
+		}
+
+        if (pressed.b) {
+            // TODO Send commands to keychain: generate key, cipher, decipher
+            if (port_keychain != -1) {
+                printf("TODO Generate key, cipher, decipher, ...\n");
+            }
+        }
+	}
+}

@@ -60,15 +60,14 @@ int main(void)
             switch (input) {
                 case 0x00:
                 case 0xff:
-                    output = 0x05000200;
-                    bio_push_fifo1(0x05000200);
+                    output = 0xdaba0000;
                     break;
-                case 0x01: {
+                case 0xda: {
                     int rc = trng_generate(&output, 1);
-                    bio_push_fifo1(output);
                     break;
                 }
             }
+            bio_push_fifo1(output);
             mini_printf("input: 0x%08x output: 0x%08x\r\n", input, output);
         }
 

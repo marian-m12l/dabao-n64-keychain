@@ -42,6 +42,10 @@ int main(void)
             // TODO Send commands to keychain: generate key, cipher, decipher
             if (port_keychain != -1) {
                 printf("TODO Generate key, cipher, decipher, ...\n");
+                uint8_t tx[1] = { 0xda };
+                uint8_t rx[4];
+                joybus_exec_cmd(port_keychain, 1, 4, tx, rx);
+                printf("rx: 0x%02X 0x%02X 0x%02X 0x%02X\n", rx[0], rx[1], rx[2], rx[3]);
             }
         }
 	}

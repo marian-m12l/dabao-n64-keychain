@@ -94,8 +94,9 @@ int main(void)
             }
             case 0xba: {
                 // TODO output ciphered data
-                output = input;
+                output = fifo0[1];
                 olength = 64;
+                bio_push_fifo2(input);
                 break;
             }
         }
@@ -109,7 +110,7 @@ int main(void)
         bio_push_fifo2(output);
 
         // Clear FIFO0
-        BIO_SFR_FIFO_CLR = 0xF;
+        //BIO_SFR_FIFO_CLR = 0x1;
         mini_printf("input: 0x%08x ilength=%d cmd=0x%02x output: 0x%08x olength=%d level=%d\r\n", input, ilength, cmd, output, olength, level);
 
         // Dump FIFO0

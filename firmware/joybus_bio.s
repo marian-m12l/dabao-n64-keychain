@@ -48,9 +48,8 @@ timeout:
 
 # TX
     addi    x6, x19, 0      # Read length from FIFO3 (blocking)
-    add     x5, x0, x6      # Set bit counter from FIFO
-
-    addi    x6, x18, 0      # Read from FIFO2 (blocking)
+    add     x3, x0, x6      # Set bit count from FIFO
+    addi    x5, x0, 0       # Reset bit counter from FIFO
 
     #li      x4, 0x80000000  # Bit mask for MSB
     addi    x4, x0, 1
@@ -59,11 +58,15 @@ timeout:
     addi    x20, x0, 0      # Wait for quantum (.5 us)
     addi    x24, x2, 0      # Pin 2 = output
 output_next_bit:
+    addi    x11, x0, 31     # Bitmask lower 5 bits
+    and     x7, x5, x11     # Check if any bit in range [0-4] is set
+    bnez    x7, nopull      # Pull FIFO2 every 32 bits
+    addi    x6, x18, 0      # Read from FIFO2 (blocking)
+nopull:
     addi    x21, x0, 0      # Set pin 2 LOW
     addi    x20, x0, 0      # Wait for quantum (.5 us)
     addi    x20, x0, 0      # Wait for quantum (.5 us)
     and     x8, x6, x4      # Mask next bit
-    #addi    x18, x8, 0      # Write to to FIFO2 for (DEBUG)
     bnez    x8, output_high
 output_low:
     # TODO Low for 3us, High for 1us
@@ -85,9 +88,9 @@ output_low_end:
     addi    x20, x0, 0      # Wait for quantum (.5 us)
 
     slli    x6, x6, 1       # Shift next bit into MSB
-    addi    x5, x5, -1      # Decrement bit counter
-    # TODO should pull another word from FIFO every 32 bits
-    bnez    x5, output_next_bit # Loop for next bit
+    addi    x5, x5, 1       # Increment bit counter
+    addi    x3, x3, -1      # Decrement bit count
+    bnez    x3, output_next_bit # Loop for next bit
 
 done:
     # Output STOP bit

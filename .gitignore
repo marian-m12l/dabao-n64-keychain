@@ -13,3 +13,4 @@ Thumbs.db
 *.swo
 *~
 *.egg-info/
+xpack-riscv-*

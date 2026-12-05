@@ -258,6 +258,15 @@ do_build() {
 
     echo "[3/4] Compiling $EXAMPLE ..."
 
+    # Assemble BIO
+    for f in "$EXAMPLE_DIR"/*bio.s; do
+        if [ -f "$f" ]; then
+            # .s -> .o -> .bin
+            ${CROSS}as -march=rv32im -mabi=ilp32 -o "${f%.s}.o" "$f"
+            ${CROSS}objcopy -O binary -j .text "${f%.s}.o" "${f%.s}.bin"
+        fi
+    done
+
     for f in "$EXAMPLE_DIR"/*.c; do
         if [ -f "$f" ]; then
             MAIN_SRC="$f"

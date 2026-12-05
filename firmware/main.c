@@ -39,6 +39,21 @@ int main(void)
 
     trng_init();
 
+    // Generate 8 random words
+    uint32_t rng[8];
+    int rc = trng_generate(rng, 8);
+    mini_printf("Generate 8 words: %s\r\n", (rc == 0) ? "OK" : "FAIL");
+    if (rc == 0) {
+        for (int i = 0; i < 8; i++)
+            mini_printf("  [%d] 0x%08x\r\n", i, rng[i]);
+    }
+
+    // TODO Should store generated key (+ some metadata) into RRAM data slot ? slot 0 == [0x603E_0000 – 0x603E_001C]
+
+    // Setup AES-256 key
+    uint8_t* key = (uint8_t*) rng;
+    aes_set_key(key, AES_KEY_256);
+
     bio_init(FCLK_HZ);  // 700 MHz
     bio_load_code_words(BIO_CORE, (uint32_t*) bio_joybus_program, sizeof(bio_joybus_program) / 4);
     bio_map_pin(JOYBUS_DATA_PIN);
@@ -60,11 +75,13 @@ int main(void)
         // TODO Support 32 bytes payloads ? --> command is 33 bytes total !
 
         // Read counter from FIFO1
-        uint32_t ilength = bio_pop_fifo1();
+        uint32_t bitlength = bio_pop_fifo1();
+        uint32_t ilength = (bitlength-1)/8;
 
         // TODO Pop all words in FIFO0
         int level = bio_fifo_level(0);
         // TODO Make sure level matches ilength
+
         uint32_t fifo0[9];
         int i = 0;
         while (bio_fifo_level(0) > 0) {
@@ -83,7 +100,7 @@ int main(void)
         for (int j=0; j<i-1; j++) {
             ((uint32_t*) joybus_command)[j] = __builtin_bswap32(fifo0[j]);
         }
-        int bits = (ilength-1) % 32;
+        int bits = (ilength*8) % 32;
         if (bits == 0) {
             ((uint32_t*) joybus_command)[i-1] = __builtin_bswap32(fifo0[i-1]);
         } else {
@@ -92,59 +109,39 @@ int main(void)
             if (bits >= 24) joybus_command[(i-1)*4+2] = (fifo0[i-1] >> (bits-24)) & 0xff;
         }
 
-
-        // FIXME Read all words at once based on length ??
-        // Read data from FIFO0
-        //uint32_t input = bio_pop_fifo0();
-        //mini_printf("input=0x%08x\r\n", input);
-        // FIXME Need to drop STOP bit on last word only ??
-        //input >>= 1;
-
-        // Dump FIFO0
-        /*uint32_t fifo0[9];
-        int i = 0;
-        while (bio_fifo_level(0) > 0) {
-            fifo0[i++] = bio_pop_fifo0();
-        }
-        // Drop stop bit from last word in FIFO0
-        fifo0[i-1] >>= 1;*/
-
-        uint32_t input = fifo0[0];
-
         // TODO Command == MSB
-        // TODO Extract useful bytes only ??
-        //uint8_t* bytes = (uint8_t*) fifo0;
-        //int bitcount = (ilength - 1) % 32;
-        int bitshift0 = ilength > 32 ? 24 : (ilength - 1 - 8);
-        uint8_t cmd = joybus_command[0];    //(input >> bitshift0) & 0xff;
+        uint8_t cmd = joybus_command[0];
         
         // Parse command and prepare response
         memset(joybus_response, 0xff, sizeof(joybus_response));
-        uint32_t output = 0xffffffff;
         uint32_t olength = 0;
         switch (cmd) {
             case 0x00:
             case 0xff:
-                output = 0xdaba0000;
                 joybus_response[0] = 0xda;
                 joybus_response[1] = 0xba;
                 joybus_response[2] = 0x00;
                 olength = 3;
                 break;
             case 0xda: {
-                // TODO Generate key
+                // TODO Generate key FIXME may take as long as 500 us ?!!
+                uint32_t output;
                 int rc = trng_generate(&output, 1);
                 ((uint32_t*) joybus_response)[0] = __builtin_bswap32(output);
                 olength = 4;
                 break;
             }
             case 0xba: {
-                // TODO output ciphered data
-                output = fifo0[1];
-                ((uint32_t*) joybus_response)[0] = __builtin_bswap32(input);
-                ((uint32_t*) joybus_response)[1] = __builtin_bswap32(output);
-                //bio_push_fifo2(input);
-                olength = 8;
+                // TODO output ciphered data --> fast enough ??
+                aes_encrypt(&joybus_command[1], joybus_response, ilength-1);
+                olength = ilength-1;
+                break;
+            }
+            case 0xab: {
+                // TODO output ciphered data --> fast enough ??
+                //output = fifo0[1];
+                aes_decrypt(&joybus_command[1], joybus_response, ilength-1);
+                olength = ilength-1;
                 break;
             }
         }
@@ -173,38 +170,27 @@ int main(void)
             bio_push_fifo2(word);
         }
 
+        mini_printf("IN(%d):\r\n", ilength); print_hex(joybus_command, ilength); mini_printf("\r\n");
+        mini_printf("OUT(%d):\r\n", olength); print_hex(joybus_response, olength); mini_printf("\r\n");
+
         //bio_push_fifo2(output);
 
         // Clear FIFO0
         //BIO_SFR_FIFO_CLR = 0x1;
-        mini_printf("input: 0x%08x ilength=%d cmd=0x%02x output: 0x%08x olength=%d level=%d\r\n", input, ilength, cmd, output, olength, level);
+        //mini_printf("input: 0x%08x ilength=%d cmd=0x%02x output: 0x%08x olength=%d level=%d\r\n", input, ilength, cmd, output, olength, level);
 
         // Dump FIFO0
-        for (int j=0; j<i; j++) {
+        /*for (int j=0; j<i; j++) {
             mini_printf("fifo0[%d]: 0x%08x\r\n", j, fifo0[j]);
         }
 
         for (int j=0; j<ilength/8; j++) {
             mini_printf("bytes[%d]: 0x%02x\r\n", j, joybus_command[j]);
-        }
+        }*/
     }
 
     // TODO Generate new key if needed / on-demand
     // TODO Listen to N64 Joybus commands: Reset / Id / NewKey / Cipher / Decipher / Sign?
-
-    // Generate 8 random words
-    uint32_t rng[8];
-    int rc = trng_generate(rng, 8);
-    mini_printf("Generate 8 words: %s\r\n", (rc == 0) ? "OK" : "FAIL");
-    if (rc == 0) {
-        for (int i = 0; i < 8; i++)
-            mini_printf("  [%d] 0x%08x\r\n", i, rng[i]);
-    }
-
-    // TODO Should store generated key (+ some metadata) into RRAM data slot ? slot 0 == [0x603E_0000 – 0x603E_001C]
-
-    // Setup AES-256 key
-    uint8_t* key = (uint8_t*) rng;
 
     #define LENGTH (64)
     char* plain = "0123456789ABCDEFGHIJKLMNOPQRSTU_0123456789ABCDEFGHIJKLMNOPQRSTU";

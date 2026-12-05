@@ -5,6 +5,8 @@
 #include "joybus.h"
 
 int port_keychain = -1;
+uint8_t buffer[17];
+bool ciphered = false;
 
 int main(void)
 {
@@ -52,11 +54,29 @@ int main(void)
         if (pressed.z) {
             // TODO Send commands to keychain: cipher, decipher
             if (port_keychain != -1) {
-                printf("TODO Cipher, decipher, ...\n");
-                uint8_t tx[9] = { 0xba, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88 };
-                uint8_t rx[8];
-                joybus_exec_cmd(port_keychain, 9, 8, tx, rx);
-                printf("rx: 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X\n", rx[0], rx[1], rx[2], rx[3], rx[4], rx[5], rx[6], rx[7]);
+                if (ciphered) {
+                    printf("Decipher, ...\n");
+                    // TODO Send / receive 32 bytes ??
+                    uint8_t rx[16];
+                    joybus_exec_cmd(port_keychain, 17, 16, buffer, rx);
+                    printf("rx: 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X\n", rx[0], rx[1], rx[2], rx[3], rx[4], rx[5], rx[6], rx[7]);
+                    printf("rx: 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X\n", rx[8], rx[9], rx[10], rx[11], rx[12], rx[13], rx[14], rx[15]);
+                    ciphered = false;
+                } else {
+                    printf("Cipher, ...\n");
+                    // TODO Send / receive 32 bytes ??
+                    uint8_t tx[17] = { 0xba,
+                        0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88,
+                        0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08
+                    };
+                    uint8_t rx[16];
+                    joybus_exec_cmd(port_keychain, 17, 16, tx, rx);
+                    printf("rx: 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X\n", rx[0], rx[1], rx[2], rx[3], rx[4], rx[5], rx[6], rx[7]);
+                    printf("rx: 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X\n", rx[8], rx[9], rx[10], rx[11], rx[12], rx[13], rx[14], rx[15]);
+                    buffer[0] = 0xab;
+                    memcpy(&buffer[1], rx, 16);
+                    ciphered = true;
+                }
             }
         }
 	}

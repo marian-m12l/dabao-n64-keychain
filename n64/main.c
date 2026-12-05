@@ -48,5 +48,16 @@ int main(void)
                 printf("rx: 0x%02X 0x%02X 0x%02X 0x%02X\n", rx[0], rx[1], rx[2], rx[3]);
             }
         }
+
+        if (pressed.z) {
+            // TODO Send commands to keychain: cipher, decipher
+            if (port_keychain != -1) {
+                printf("TODO Cipher, decipher, ...\n");
+                uint8_t tx[9] = { 0xba, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88 };
+                uint8_t rx[8];
+                joybus_exec_cmd(port_keychain, 9, 8, tx, rx);
+                printf("rx: 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X\n", rx[0], rx[1], rx[2], rx[3], rx[4], rx[5], rx[6], rx[7]);
+            }
+        }
 	}
 }

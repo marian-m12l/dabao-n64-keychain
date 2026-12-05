@@ -42,53 +42,81 @@ int main(void)
 
     mini_printf("BIO core 0 running. Waiting for event.\r\n");
 
-    do {
+    while (true) {
 
         // TODO Use interrupts
         while (!(bio_event_status() & 0x20)) {}
         bio_event_clear(0x20);
 
-        // Read input counter from FIFO0 (DEBUG)
-        //mini_printf("input words: %d\r\n", bio_fifo_level(0));
+        // Read counter from FIFO1
+        uint32_t ilength = bio_pop_fifo1();
+        //mini_printf("ilength=%d\r\n", ilength);
 
-        // Read input bytes from FIFO0
-        // FIXME Contains the STOP bit (high) in MSB --> only 31 useful bits !!
+        // FIXME Read all words at once based on length ??
+        // Read data from FIFO0
+        int level = bio_fifo_level(0);
+        //uint32_t input = bio_pop_fifo0();
+        //mini_printf("input=0x%08x\r\n", input);
+        // FIXME Need to drop STOP bit on last word only ??
+        //input >>= 1;
+
+        // Dump FIFO0
+        uint32_t fifo0[9];
+        int i = 0;
         while (bio_fifo_level(0) > 0) {
-            uint32_t input = bio_pop_fifo0();
-            input >>= 1;
-            uint32_t output = 0xffffffff;
-            switch (input) {
-                case 0x00:
-                case 0xff:
-                    output = 0xdaba0000;
-                    break;
-                case 0xda: {
-                    int rc = trng_generate(&output, 1);
-                    break;
-                }
+            fifo0[i++] = bio_pop_fifo0();
+        }
+        // Drop stop bit from last word in FIFO0
+        fifo0[i-1] >>= 1;
+
+        uint32_t input = fifo0[0];
+
+        // TODO Command == MSB
+        // TODO Extract useful bytes only ??
+        //uint8_t* bytes = (uint8_t*) fifo0;
+        //int bitcount = (ilength - 1) % 32;
+        int bitshift0 = ilength > 32 ? 24 : (ilength - 1 - 8);
+        uint8_t cmd = (input >> bitshift0) & 0xff;
+        
+        // Parse command and prepare response
+        uint32_t output = 0xffffffff;
+        uint32_t olength = 32;
+        switch (cmd) {
+            case 0x00:
+            case 0xff:
+                output = 0xdaba0000;
+                olength = 24;
+                break;
+            case 0xda: {
+                // TODO Generate key
+                int rc = trng_generate(&output, 1);
+                break;
             }
-            bio_push_fifo1(output);
-            mini_printf("input: 0x%08x output: 0x%08x\r\n", input, output);
+            case 0xba: {
+                // TODO output ciphered data
+                output = input;
+                olength = 64;
+                break;
+            }
         }
+        //mini_printf("olength=%d\r\n", olength);
+        //mini_printf("output=0x%08x\r\n", output);
 
-        // Write output bytes to FIFO1
-        //bio_push_fifo1(0x12345678);
+        // Push payload length on FIFO3
+        bio_push_fifo3(olength);
+        // FIXME Push all words
+        // Push payload data on FIFO2
+        bio_push_fifo2(output);
 
-        // Read echoed bytes from FIFO2
-        /*while (bio_fifo_level(2) < 1) {}
-        uint32_t output = bio_pop_fifo2();
-        mini_printf("output: 0x%08x\r\n", output);*/
+        // Clear FIFO0
+        BIO_SFR_FIFO_CLR = 0xF;
+        mini_printf("input: 0x%08x ilength=%d cmd=0x%02x output: 0x%08x olength=%d level=%d\r\n", input, ilength, cmd, output, olength, level);
 
-        /*uint32_t x6[32];
-        for (int i=0; i<32; i++) {
-            while (bio_fifo_level(2) < 1) {}
-            x6[i] = bio_pop_fifo2();
+        // Dump FIFO0
+        for (int j=0; j<i; j++) {
+            mini_printf("fifo0[%d]: 0x%08x\r\n", j, fifo0[j]);
         }
-        for (int i=0; i<32; i++) {
-            mini_printf("x6: 0x%08x\r\n", x6[i]);
-        }*/
-
-    } while (true);
+    }
 
     // TODO Generate new key if needed / on-demand
     // TODO Listen to N64 Joybus commands: Reset / Id / NewKey / Cipher / Decipher / Sign?

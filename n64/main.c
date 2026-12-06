@@ -4,17 +4,59 @@
 
 #include "../shared/joybus.h"
 
+
+#define SAVE_MAGIC (0xdaba0064)
+#define PAYLOAD_MAGIC (0x64daba00)
+
+typedef struct __attribute__((packed)) {
+    uint32_t magic;
+    // TODO public fields ?
+    union __attribute__((packed)) {
+        uint8_t raw[8];
+        struct __attribute__((packed)) {
+            uint32_t magic;
+            uint32_t data;
+            // TODO More fields ?
+        } payload;
+    };
+} save_t;
+
 int port_keychain = -1;
 uint8_t buffer[17];
 bool ciphered = false;
 
 int main(void)
 {
+	sram_init();
+
 	display_init(RESOLUTION_320x240, DEPTH_32_BPP, 2, GAMMA_NONE, ANTIALIAS_RESAMPLE);
 	console_init();
 
 	printf("Dabao Keychain ROM\n\n");
 	console_render();
+
+	// Read from SRAM
+    save_t gamesave;
+	data_cache_hit_writeback_invalidate(&gamesave, sizeof(gamesave));
+	sram_read(&gamesave, 0, sizeof(gamesave));
+
+    printf("gamesave.magic.magic=0x%08lx\n", gamesave.magic);
+    if (gamesave.magic == SAVE_MAGIC) {
+        // Loaded successfully
+        printf("FOUND game save\n");
+        // TODO Decipher payload
+        printf("0x%08lx\n", gamesave.payload.magic);
+        printf("0x%08lx\n", gamesave.payload.data);
+    }
+
+    // Write to SRAM
+    memset(&gamesave, 0, sizeof(gamesave));
+    gamesave.magic = SAVE_MAGIC;
+    gamesave.payload.magic = PAYLOAD_MAGIC;
+    gamesave.payload.data = 0x11223344;
+	data_cache_hit_writeback_invalidate(&gamesave, sizeof(gamesave));
+	sram_write(&gamesave, 0, sizeof(gamesave));
+    printf("Stored into SRAM: %d bytes\n", sizeof(gamesave));
 
     joypad_init();
 	while (true) {

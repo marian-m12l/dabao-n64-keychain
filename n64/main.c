@@ -2,7 +2,7 @@
 #include <stdint.h>
 #include <libdragon.h>
 
-#include "joybus.h"
+#include "../shared/joybus.h"
 
 int port_keychain = -1;
 uint8_t buffer[17];

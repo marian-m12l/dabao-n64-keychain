@@ -184,8 +184,7 @@ usage() {
 do_build() {
     local EXAMPLE="firmware"
     local EXAMPLE_DIR="$EXAMPLE"
-    local MAIN_SRC=""
-    local EXTRA_OBJS=""
+    local C_OBJS=""
     local SDK_OBJS=""
     local f
     local obj
@@ -232,57 +231,26 @@ do_build() {
 
     for f in "$EXAMPLE_DIR"/*.c; do
         if [ -f "$f" ]; then
-            MAIN_SRC="$f"
-            break
+            obj="${f%.c}.o"
+            obj="build/${obj//\//_}"
+
+            ${CROSS}gcc $ARCH $CFLAGS $INC -c -o "$obj" "$f"
+
+            C_OBJS="$C_OBJS $obj"
         fi
     done
-
-    if [ -z "$MAIN_SRC" ]; then
-        echo "Error: no .c file found in $EXAMPLE_DIR"
-        exit 1
-    fi
-
-    if [ "$EXAMPLE" = "usb_cdc" ]; then
-        INC="$INC -I$EXAMPLE_DIR -Ithird_party/tinyusb/src -Ithird_party/tinyusb/src/portable/corigine/udc"
-    fi
-
-    ${CROSS}gcc $ARCH $CFLAGS $INC -c -o build/main.o "$MAIN_SRC"
-
-    # Third-party libraries
-    if [ "$EXAMPLE" = "usb_cdc" ]; then
-        echo "       Compiling TinyUSB ..."
-        TUSB_SRCS="
-            third_party/tinyusb/src/tusb.c
-            third_party/tinyusb/src/common/tusb_fifo.c
-            third_party/tinyusb/src/device/usbd.c
-            third_party/tinyusb/src/device/usbd_control.c
-            third_party/tinyusb/src/class/cdc/cdc_device.c
-            third_party/tinyusb/src/portable/corigine/udc/dcd_corigine_udc.c
-        "
-        for f in $TUSB_SRCS; do
-            obj="build/tusb_$(basename "${f%.c}").o"
-            ${CROSS}gcc $ARCH $CFLAGS $INC -c -o "$obj" "$f" || exit 1
-            EXTRA_OBJS="$EXTRA_OBJS $obj"
-        done
-    fi
-    if [ "$EXAMPLE" = "fatfs" ] || grep -q -e '"ff.h"' -e '"diskio.h"' "$MAIN_SRC"; then
-        echo "       Compiling FatFS ..."
-        ${CROSS}gcc $ARCH $CFLAGS $INC -Ithird_party/fatfs -c -o build/ff.o third_party/fatfs/ff.c
-        ${CROSS}gcc $ARCH $CFLAGS $INC -Ithird_party/fatfs -c -o build/diskio.o third_party/fatfs/diskio.c
-        EXTRA_OBJS="build/ff.o build/diskio.o"
-    fi
 
     echo "[4/4] Linking $EXAMPLE.uf2 ..."
     ${CROSS}gcc $ARCH -T bao1x.ld -nostdlib -nostartfiles -Wl,--gc-sections \
         -o "build/${EXAMPLE}.elf" \
         build/crt0.o \
         $SDK_OBJS \
-        build/main.o \
-        $EXTRA_OBJS \
+        $C_OBJS \
         -lgcc
 
     ${CROSS}objcopy -O binary "build/${EXAMPLE}.elf" "build/${EXAMPLE}.bin"
 
+    # TODO Sign with custom key ?
     python3 tools/sign_and_uf2.py "build/${EXAMPLE}.bin" "build/${EXAMPLE}.uf2" 0x60060000 0xa7d76373
 
     echo ""

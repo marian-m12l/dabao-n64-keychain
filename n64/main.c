@@ -41,21 +41,19 @@ int main(void)
 		}
 
         if (pressed.b) {
-            // TODO Send commands to keychain: generate key, cipher, decipher
             if (port_keychain != -1) {
-                printf("TODO Generate key, cipher, decipher, ...\n");
+                printf("Generate new key\n");
                 uint8_t tx[1] = { 0xda };
-                uint8_t rx[4];
-                joybus_exec_cmd(port_keychain, 1, 4, tx, rx);
-                printf("rx: 0x%02X 0x%02X 0x%02X 0x%02X\n", rx[0], rx[1], rx[2], rx[3]);
+                uint8_t rx[1];
+                joybus_exec_cmd(port_keychain, 1, 1, tx, rx);
+                printf("rx: 0x%02X\n", rx[0]);
             }
         }
 
         if (pressed.z) {
-            // TODO Send commands to keychain: cipher, decipher
             if (port_keychain != -1) {
                 if (ciphered) {
-                    printf("Decipher, ...\n");
+                    printf("Decipher\n");
                     // TODO Send / receive 32 bytes ??
                     uint8_t rx[16];
                     joybus_exec_cmd(port_keychain, 17, 16, buffer, rx);
@@ -63,7 +61,7 @@ int main(void)
                     printf("rx: 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X\n", rx[8], rx[9], rx[10], rx[11], rx[12], rx[13], rx[14], rx[15]);
                     ciphered = false;
                 } else {
-                    printf("Cipher, ...\n");
+                    printf("Cipher\n");
                     // TODO Send / receive 32 bytes ??
                     uint8_t tx[17] = { 0xba,
                         0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88,

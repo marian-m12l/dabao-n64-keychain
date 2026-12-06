@@ -1,8 +1,16 @@
+#include <string.h>
 #include "bao.h"
 #include "hardware/aes.h"
+#include "hardware/rram.h"
 #include "hardware/trng.h"
 
 #include "../shared/joybus.h"
+
+
+#define KEYSLOT (RRAM_USER_BASE)
+
+
+static uint8_t aes_key[AES_KEY_256];
 
 
 static void print_hex(const uint8_t *data, uint32_t len)
@@ -11,7 +19,32 @@ static void print_hex(const uint8_t *data, uint32_t len)
         mini_printf("%02x", data[i]);
 }
 
-static uint32_t joybus_callback(uint32_t ilen, uint8_t* in, uint8_t* out) {
+static bool is_keyslot_empty(uint8_t* slot) {
+    for (int i=0; i<AES_KEY_256; i++) {
+        if (slot[i] != 0xff) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool generate_and_store_aes_key() {
+    // Generate 8 random words
+    int rc = trng_generate((uint32_t*) aes_key, AES_KEY_256/4);
+    if (rc == 0) {
+        (rram_write_page)(KEYSLOT, aes_key);
+    } else {
+        rram_erase_page(KEYSLOT);
+    }
+    return rc;
+}
+
+static void load_aes_key() {
+    aes_set_key(aes_key, AES_KEY_256);
+    memset(aes_key, 0, AES_KEY_256);
+}
+
+static uint32_t joybus_handler(uint32_t ilen, uint8_t* in, uint8_t* out) {
     // MSB is command
     uint8_t cmd = in[0];
     // Parse command and prepare response
@@ -23,11 +56,10 @@ static uint32_t joybus_callback(uint32_t ilen, uint8_t* in, uint8_t* out) {
             out[2] = 0x00;
             return 3;
         case JOYBUS_COMMAND_ID_KEYCHAIN_INIT: {
-            // TODO Generate key ? Erase key ?
-            uint32_t output;
-            int rc = trng_generate(&output, 1);
-            ((uint32_t*) out)[0] = __builtin_bswap32(output);
-            return 4;
+            bool ok = generate_and_store_aes_key();
+            load_aes_key();
+            out[0] = ok & 0xff;
+            return 1;
         }
         case JOYBUS_COMMAND_ID_KEYCHAIN_CIPHER: {
             aes_encrypt(&in[1], out, ilen-1);
@@ -50,21 +82,24 @@ int main(void)
 
     trng_init();
 
-    // Generate 8 random words
-    uint32_t rng[8];
-    int rc = trng_generate(rng, 8);
-    mini_printf("Generate 8 words: %s\r\n", (rc == 0) ? "OK" : "FAIL");
-    if (rc == 0) {
+    // Load or generate AES key
+    if (is_keyslot_empty((uint8_t*) KEYSLOT)) {
+        mini_printf("Generating new key\r\n");
+        bool ok = generate_and_store_aes_key();
+        mini_printf("Generate key: %s\r\n", (ok == 0) ? "OK" : "FAIL");
+        if (ok == 0) {
+            for (int i = 0; i < 8; i++)
+                mini_printf("  [%d] 0x%08x\r\n", i, ((uint32_t*) aes_key)[i]);
+        }
+    } else {
+        mini_printf("Loading existing key @ 0x%08x\r\n", KEYSLOT);
+        memcpy(aes_key, (uint8_t*) KEYSLOT, AES_KEY_256);
         for (int i = 0; i < 8; i++)
-            mini_printf("  [%d] 0x%08x\r\n", i, rng[i]);
+            mini_printf("  [%d] 0x%08x\r\n", i, ((uint32_t*) aes_key)[i]);
     }
+    load_aes_key();
 
-    // TODO Should store generated key (+ some metadata) into RRAM data slot ? slot 0 == [0x603E_0000 – 0x603E_001C]
-    // Setup AES-256 key
-    uint8_t* key = (uint8_t*) rng;
-    aes_set_key(key, AES_KEY_256);
-
-    joybus_init(joybus_callback);
+    bio_joybus_init(joybus_handler);
 
     while (1) {
         __asm__ volatile ("wfi");

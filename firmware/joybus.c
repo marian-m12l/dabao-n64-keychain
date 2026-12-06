@@ -9,7 +9,7 @@ static const uint8_t bio_joybus_program[] = {
 #embed "joybus_bio.bin"
 };
 
-static joybus_callback_t joybus_callback;
+static bio_joybus_handler_t joybus_handler;
 
 static uint8_t joybus_command[MAX_PAYLOAD_LEN];
 static uint8_t joybus_response[MAX_PAYLOAD_LEN];
@@ -72,8 +72,8 @@ static void on_bio(uint32_t ev) {
         fifo0_to_buffer(ilength);
 
         uint32_t olength = 0;
-        if (joybus_callback) {
-            olength = joybus_callback(ilength, joybus_command, joybus_response);
+        if (joybus_handler) {
+            olength = joybus_handler(ilength, joybus_command, joybus_response);
         }
 
         // Push payload length on FIFO3
@@ -88,8 +88,8 @@ static void on_bio(uint32_t ev) {
     }
 }
 
-void joybus_init(joybus_callback_t callback) {
-    joybus_callback = callback;
+void bio_joybus_init(bio_joybus_handler_t handler) {
+    joybus_handler = handler;
 
     bio_init(FCLK_HZ);  // 700 MHz
     bio_load_code_words(BIO_CORE, (uint32_t*) bio_joybus_program, sizeof(bio_joybus_program) / 4);

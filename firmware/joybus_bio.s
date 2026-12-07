@@ -2,11 +2,6 @@
 
 # RX
 init:
-    # FIXME Toggle debug pin when sampling starts?
-    addi    x2, x0, 8       # Bit mask for pin 3 (data pin)
-    addi    x26, x2, 0      # GPIO mask = pin 3
-    addi    x24, x2, 0      # Pin 3 = output
-
     addi    x2, x0, 4       # Bit mask for pin 2 (data pin)
     addi    x26, x2, 0      # GPIO mask = pin 2
     addi    x25, x2, 0      # Pin 2 = input
@@ -18,30 +13,13 @@ wait_falling_edge:          # Wait for falling edge (first bit)
     bnez    x8, wait_falling_edge
 
 sample_pin:
-    # FIXME Toggle debug pin when sampling starts?
-    addi    x2, x0, 8       # Bit mask for pin 3 (data pin)
-    addi    x26, x2, 0      # GPIO mask = pin 3
-    addi    x21, x2, 0      # Set pin 3 HIGH
-    addi    x2, x0, 4       # Bit mask for pin 2 (data pin)
-    addi    x26, x2, 0      # GPIO mask = pin 2
-
-
     addi    x5, x5, 1       # Increment bit counter
     slli    x14, x14, 1     # Shift result left
-    # FIXME High bits are missed occasionally --> need a faster quantum ?
     # Wait for 4 quantums: min ~1.5us, max ~2us
     addi    x20, x0, 0      # Wait for quantum (.5 us)
     addi    x20, x0, 0      # Wait for quantum (.5 us)
     addi    x20, x0, 0      # Wait for quantum (.5 us)
     addi    x20, x0, 0      # Wait for quantum (.5 us)
-    
-    # FIXME Toggle debug pin when sampling happens?
-    addi    x2, x0, 8       # Bit mask for pin 3 (data pin)
-    addi    x26, x2, 0      # GPIO mask = pin 3
-    addi    x21, x0, 0      # Set pin 3 LOW
-    addi    x2, x0, 4       # Bit mask for pin 2 (data pin)
-    addi    x26, x2, 0      # GPIO mask = pin 2
-    
     and     x8, x2, x21     # Read pin 2
     srli    x8, x8, 2       # Shift sampled bit into place (LSB)
     or      x14, x8, x14    # OR into the result
@@ -95,7 +73,7 @@ nopull:
     and     x8, x6, x4      # Mask next bit
     bnez    x8, output_high
 output_low:
-    # TODO Low for 3us, High for 1us
+    # Low for 3us, High for 1us
     addi    x20, x0, 0      # Wait for quantum (.5 us)
     addi    x20, x0, 0      # Wait for quantum (.5 us)
     addi    x20, x0, 0      # Wait for quantum (.5 us)
@@ -103,7 +81,7 @@ output_low:
     addi    x21, x2, 0      # Set pin 2 HIGH
     jal     output_low_end
 output_high:
-    # TODO Low for 1us, High for 3us
+    # Low for 1us, High for 3us
     addi    x21, x2, 0      # Set pin 2 HIGH
     addi    x20, x0, 0      # Wait for quantum (.5 us)
     addi    x20, x0, 0      # Wait for quantum (.5 us)

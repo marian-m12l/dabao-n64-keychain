@@ -23,7 +23,7 @@ typedef struct __attribute__((packed)) {
     };
 } save_t;
 
-void printGameSave(save_t* gamesave) {
+static void printGameSave(save_t* gamesave) {
     printf("\n");
     printf("0x%08lx\n", gamesave->magic);
     printf("0x%08lx\n", gamesave->payload.magic);
@@ -31,8 +31,43 @@ void printGameSave(save_t* gamesave) {
     printf("\n");
 }
 
-bool payloadIsValid(save_t* gamesave) {
+static bool payloadIsValid(save_t* gamesave) {
     return gamesave->payload.magic == PAYLOAD_MAGIC;
+}
+
+static bool send_joybus_command(
+    int port,
+    size_t send_len,
+    size_t recv_len,
+    const void *send_data,
+    void *recv_data
+)
+{
+    // Validate the desired Joybus port offset
+    assert((port >= 0) && (port < JOYBUS_PORT_COUNT));
+    // Ensure the send_len and recv_len fit in the Joybus operation block
+    assert((port + send_len + recv_len) < (JOYBUS_BLOCK_SIZE - 4));
+    // Allocate the Joybus operation block input and output buffers
+    uint8_t input[JOYBUS_BLOCK_SIZE] = {0};
+    uint8_t output[JOYBUS_BLOCK_SIZE] = {0};
+    // Skip commands on ports before the desired port offset
+    size_t i = port;
+    // Set the command metadata
+    input[i++] = send_len;
+    input[i++] = recv_len;
+    // Copy the send_data into the input buffer
+    memcpy(&input[i], send_data, send_len);
+    i += send_len + recv_len;
+    // Close out the Joybus operation block
+    input[i] = 0xFE;
+    input[sizeof(input) - 1] = 0x01;
+    // Execute the Joybus operation synchronously
+    joybus_exec(input, output);
+    // Copy recv_data from the output buffer
+    memcpy(recv_data, &output[i - recv_len], recv_len);
+
+    // TODO Handle errors !!
+    return (output[port+1] & 0xc0) == 0;
 }
 
 int port_keychain = -1;
@@ -79,12 +114,17 @@ int main(void)
                 if (port != JOYPAD_PORT_1) {
                     uint8_t tx[1] = { JOYBUS_COMMAND_ID_IDENTIFY };
                     uint8_t rx[3];
-                    joybus_exec_cmd(port, 1, 3, tx, rx);
-                    printf("rx: 0x%02X 0x%02X 0x%02X\n", rx[0], rx[1], rx[2]);
-                    // Keychain ID is 0xdaba00
-                    if (rx[0] == 0xda && rx[1] == 0xba && rx[2] == 0x00) {
-                        port_keychain = port;
-                        printf("Keychain port #%d\n", port);
+                    bool ok = send_joybus_command(port, 1, 3, tx, rx);
+                    if (!ok) {
+                        printf("FAILED joybus command 0x%02x\n", tx[0]);
+                    } else {
+                        printf("rx: 0x%02X 0x%02X 0x%02X\n", rx[0], rx[1], rx[2]);
+                        // Keychain ID is 0xdaba00
+                        // TODO rx[2] should give the key status (id ? exists or not ?)
+                        if (rx[0] == 0xda && rx[1] == 0xba && rx[2] == 0x00) {
+                            port_keychain = port;
+                            printf("Keychain port #%d\n", port);
+                        }
                     }
                 }
             }
@@ -96,8 +136,12 @@ int main(void)
                 printf("Generate new key\n");
                 uint8_t tx[1] = { 0xda };
                 uint8_t rx[1];
-                joybus_exec_cmd(port_keychain, 1, 1, tx, rx);
-                printf("rx: 0x%02X\n", rx[0]);
+                bool ok = send_joybus_command(port_keychain, 1, 1, tx, rx);
+                if (!ok) {
+                    printf("FAILED joybus command 0x%02x\n", tx[0]);
+                } else {
+                    printf("rx: 0x%02X\n", rx[0]);
+                }
             }
         }
 
@@ -111,12 +155,16 @@ int main(void)
                     tx[0] = 0xba;
                     memcpy(&tx[1], gamesave.raw, sizeof(gamesave.raw));
                     uint8_t rx[16];
-                    joybus_exec_cmd(port_keychain, 17, 16, tx, rx);
-                    printf("rx: 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X\n", rx[0], rx[1], rx[2], rx[3], rx[4], rx[5], rx[6], rx[7]);
-                    printf("rx: 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X\n", rx[8], rx[9], rx[10], rx[11], rx[12], rx[13], rx[14], rx[15]);
-                    memcpy(gamesave.raw, rx, sizeof(rx));
-                    printf("Ciphered payload: %d bytes\n", sizeof(rx));
-                    printGameSave(&gamesave);
+                    bool ok = send_joybus_command(port_keychain, 17, 16, tx, rx);
+                    if (!ok) {
+                        printf("FAILED joybus command 0x%02x\n", tx[0]);
+                    } else {
+                        printf("rx: 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X\n", rx[0], rx[1], rx[2], rx[3], rx[4], rx[5], rx[6], rx[7]);
+                        printf("rx: 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X\n", rx[8], rx[9], rx[10], rx[11], rx[12], rx[13], rx[14], rx[15]);
+                        memcpy(gamesave.raw, rx, sizeof(rx));
+                        printf("Ciphered payload: %d bytes\n", sizeof(rx));
+                        printGameSave(&gamesave);
+                    }
                 }
             }
         }
@@ -131,12 +179,16 @@ int main(void)
                     tx[0] = 0xab;
                     memcpy(&tx[1], gamesave.raw, sizeof(gamesave.raw));
                     uint8_t rx[16];
-                    joybus_exec_cmd(port_keychain, 17, 16, tx, rx);
-                    printf("rx: 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X\n", rx[0], rx[1], rx[2], rx[3], rx[4], rx[5], rx[6], rx[7]);
-                    printf("rx: 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X\n", rx[8], rx[9], rx[10], rx[11], rx[12], rx[13], rx[14], rx[15]);
-                    memcpy(gamesave.raw, rx, sizeof(rx));
-                    printf("Deciphered payload: %d bytes\n", sizeof(rx));
-                    printGameSave(&gamesave);
+                    bool ok = send_joybus_command(port_keychain, 17, 16, tx, rx);
+                    if (!ok) {
+                        printf("FAILED joybus command 0x%02x\n", tx[0]);
+                    } else {
+                        printf("rx: 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X\n", rx[0], rx[1], rx[2], rx[3], rx[4], rx[5], rx[6], rx[7]);
+                        printf("rx: 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X\n", rx[8], rx[9], rx[10], rx[11], rx[12], rx[13], rx[14], rx[15]);
+                        memcpy(gamesave.raw, rx, sizeof(rx));
+                        printf("Deciphered payload: %d bytes\n", sizeof(rx));
+                        printGameSave(&gamesave);
+                    }
                 }
             }
         }

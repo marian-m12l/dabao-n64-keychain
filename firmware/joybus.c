@@ -94,6 +94,7 @@ void bio_joybus_init(bio_joybus_handler_t handler) {
     bio_init(FCLK_HZ);  // 700 MHz
     bio_load_code_words(BIO_CORE, (uint32_t*) bio_joybus_program, sizeof(bio_joybus_program) / 4);
     bio_map_pin(JOYBUS_DATA_PIN);
+    bio_map_pin(3); // FIXME Debug pin
     bio_set_divider(BIO_CORE, 350, 0);  // 2MHz
     bio_start_cores(1 << BIO_CORE);
 

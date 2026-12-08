@@ -1,9 +1,22 @@
 #include <string.h>
 #include <stdint.h>
 #include <libdragon.h>
+#include <t3d/t3d.h>
+#include <t3d/t3danim.h>
+#include <t3d/t3dmath.h>
+#include <t3d/t3dmodel.h>
+#include <t3d/t3dskeleton.h>
 
 #include "../shared/joybus.h"
+#include "logo.h"
 
+#define T3D_MODEL_SCALE (64)
+#define PLAYER_SCALE (0.2f)
+
+#define FB_COUNT (3)
+#define MUSIC_CHANNEL (4)
+#define SFX_CHANNEL (2)
+#define FONT_HALODEK (2)
 
 #define SAVE_MAGIC (0xdaba0064)
 #define PAYLOAD_MAGIC (0x64daba00)
@@ -22,6 +35,61 @@ typedef struct __attribute__((packed)) {
         } payload;
     };
 } save_t;
+
+typedef struct {
+    T3DModel* model;
+    T3DMat4FP* mat_fp;
+    rspq_block_t* dpl;
+    T3DVec3 scale;
+    T3DVec3 rotation;
+    T3DVec3 position;
+    T3DVec3 direction;
+    float w;
+    float h;
+    float max_y;
+    bool hidden;
+    color_t color;
+    T3DSkeleton skel;
+    T3DAnim anim_idle;
+    T3DAnim anim_walk;
+    T3DAnim anim_act;
+    T3DAnim anim_attack;
+    T3DAnim anim_hurt;
+    T3DAnim anim_win;
+    T3DAnim anim_lose;
+    float speed;
+    float action_playing_time;
+    float attack_playing_time;
+    float hurt_playing_time;
+} player_t;
+
+static T3DViewport viewport;
+static T3DVec3 camPos = {{ 0.0f, 70.0f, 120.0f }};
+static T3DVec3 camTarget = {{0,0,0}};
+static uint8_t colorAmbient[4] = {80, 80, 100, 0xFF};
+static uint8_t colorDir[4]     = {0xEE, 0xAA, 0xAA, 0xFF};
+static T3DVec3 lightDirVec = {{-1.0f, 1.0f, 1.0f}};
+static int frameIdx = 0;
+static float frametime;
+static float gtime;
+
+static T3DModel* player_model;
+
+static sprite_t* bg_pattern;
+static sprite_t* bg_gradient;
+
+static xm64player_t music;
+static wav64_t sfx_blip;
+
+static rdpq_font_t *font_halo_dek;
+static rdpq_textparms_t textparms = { .align = ALIGN_CENTER, .width = 320, };
+static rdpq_textparms_t descparms = { .align = ALIGN_CENTER, .width = 280, .height = 120, .wrap = WRAP_WORD };
+
+
+static bool paused = false;
+static int port_keychain = -1;
+player_t player;
+
 
 static void printGameSave(save_t* gamesave) {
     printf("\n");
@@ -70,13 +138,258 @@ static bool send_joybus_command(
     return (output[port+1] & 0xc0) == 0;
 }
 
-int port_keychain = -1;
+
+// Music playback
+static void stop_music() {
+	if (music.playing) {
+		xm64player_stop(&music);
+		xm64player_close(&music);
+	}
+}
+static void play_menu_music() {
+	stop_music();
+    xm64player_open(&music, "rom:/inmemory.xm64");
+    xm64player_set_loop(&music, true);
+    xm64player_set_vol(&music, 0.55);
+	xm64player_play(&music, MUSIC_CHANNEL);
+}
+
+
+// Game logic
+static void setup() {
+    // Init player
+    player.w = 1.42f * PLAYER_SCALE * T3D_MODEL_SCALE;
+    player.h = player.w;    // Player is expected to be a square for collisions and pathfinding
+    player.max_y = 3.60f * PLAYER_SCALE * T3D_MODEL_SCALE;
+    player.scale = (T3DVec3){{PLAYER_SCALE, PLAYER_SCALE, PLAYER_SCALE}};
+    player.rotation = (T3DVec3){{0, M_PI/4, 0}};
+    player.position = (T3DVec3){{0, 0, 0}};
+    player.direction = (T3DVec3){{0, 0, 0}};
+    player.model = player_model;
+    player.mat_fp = malloc_uncached(sizeof(T3DMat4FP));
+    player.skel = t3d_skeleton_create(player.model);
+    player.anim_idle = t3d_anim_create(player.model, "Action_Base");
+    t3d_anim_attach(&player.anim_idle, &player.skel);
+    player.anim_walk = t3d_anim_create(player.model, "Action_Marche");
+    t3d_anim_attach(&player.anim_walk, &player.skel);
+    t3d_anim_set_playing(&player.anim_walk, false);
+    player.anim_act = t3d_anim_create(player.model, "Action_Act");
+    t3d_anim_attach(&player.anim_act, &player.skel);
+    t3d_anim_set_looping(&player.anim_act, false);
+    t3d_anim_set_playing(&player.anim_act, false);
+    player.anim_attack = t3d_anim_create(player.model, "Action_Attack");
+    t3d_anim_attach(&player.anim_attack, &player.skel);
+    t3d_anim_set_looping(&player.anim_attack, false);
+    t3d_anim_set_playing(&player.anim_attack, false);
+    player.anim_hurt = t3d_anim_create(player.model, "Action_Hurt");
+    t3d_anim_attach(&player.anim_hurt, &player.skel);
+    t3d_anim_set_looping(&player.anim_hurt, false);
+    t3d_anim_set_playing(&player.anim_hurt, false);
+    player.anim_win = t3d_anim_create(player.model, "Action_Win");
+    t3d_anim_attach(&player.anim_win, &player.skel);
+    player.anim_lose = t3d_anim_create(player.model, "Action_Lose");
+    t3d_anim_attach(&player.anim_lose, &player.skel);
+    player.color = RGBA32(255, 0, 0, 255);  // TODO User should select its color ?! --> don't store in rspq block ?! or renew it when changing color ?
+    t3d_mat4fp_from_srt_euler(player.mat_fp, player.scale.v, player.rotation.v, player.position.v);
+    rspq_block_begin();
+        t3d_matrix_push(player.mat_fp);
+        rdpq_set_prim_color(player.color);
+        t3d_model_draw_skinned(player.model, &player.skel);
+        t3d_matrix_pop(1);
+    player.dpl = rspq_block_end();
+    player.speed = 0.0f;
+    player.action_playing_time = 0;
+    player.attack_playing_time = 0;
+    player.hurt_playing_time = 0;
+    player.hidden = false;
+}
+static void update() {
+	t3d_viewport_set_projection(&viewport, T3D_DEG_TO_RAD(45.0f), 10.0f, 150.0f);
+	t3d_viewport_look_at(&viewport, &camPos, &camTarget, &(T3DVec3){{0,1,0}});
+
+    // TODO Handle joypad, send keychain commands, ...
+    // TODO Handle multiple screens: menu, character select, ingame, ...
+
+    // Character slots ?
+    //  Limited to 4 slots ?
+    //  From sram == locked until deciphered with its key
+    //  Create new character --> requires blank key ?
+    //  Erase character ? --> requires its key ?
+    //  Key only required when unlocking and when creating / saving / locking ?
+
+    // Character creation / edition
+    //  Character model from Le tohu-bohu (or choose among multiple models ?)
+    //  Adjust primary color
+    //  Adjust size X/Y/Z ?
+
+    // Gameplay
+    //  ???
+
+    joypad_buttons_t pressed = joypad_get_buttons_pressed(JOYPAD_PORT_1);
+    if (pressed.a) {
+        wav64_play(&sfx_blip, SFX_CHANNEL);
+    }
+
+    // TODO Handle player movements
+    player.rotation.v[1] = gtime * M_PI/4;
+}
+
+
+// Checkered background
+static void draw_bg(sprite_t* pattern, sprite_t* gradient, float offset, color_t base_color) {
+  rdpq_mode_push();
+  
+  rdpq_set_mode_standard();
+  rdpq_mode_begin();
+    rdpq_mode_blender(0);
+    rdpq_mode_alphacompare(0);
+    rdpq_mode_combiner(RDPQ_COMBINER2(
+      (TEX0,0,TEX1,0), (0,0,0,1),
+      (COMBINED,0,PRIM,0), (0,0,0,1)
+    ));
+    rdpq_mode_dithering(DITHER_BAYER_BAYER);
+    rdpq_mode_filter(FILTER_BILINEAR);
+  rdpq_mode_end();
+
+  rdpq_set_prim_color(base_color);
+
+  offset = fmodf(offset, 64.0f);
+  rdpq_texparms_t param_pattern = {
+    .s = {.repeats = REPEAT_INFINITE, .mirror = true, .translate = offset, .scale_log = -1},
+    .t = {.repeats = REPEAT_INFINITE, .mirror = true, .translate = offset, .scale_log = -1},
+  };
+  rdpq_texparms_t param_grad = {
+    .s = {.repeats = REPEAT_INFINITE},
+    .t = {.repeats = 1, .scale_log = 2},
+  };
+  rdpq_tex_multi_begin();
+    rdpq_sprite_upload(TILE0, pattern, &param_pattern);
+    rdpq_sprite_upload(TILE1, gradient, &param_grad);
+  rdpq_tex_multi_end();
+
+  rdpq_texture_rectangle(TILE0, 0,0, display_get_width(), display_get_height(), 0, 0);
+
+  rdpq_mode_pop();
+}
+
+
+// 3D scene render
+static void render_3d() {
+	t3d_frame_start();
+	t3d_viewport_attach(&viewport);
+
+	t3d_screen_clear_color(RGBA32(80, 80, 80, 255));
+	t3d_screen_clear_depth();
+	
+	t3d_light_set_ambient(colorAmbient);
+	t3d_light_set_directional(0, colorDir, &lightDirVec);
+	t3d_light_set_count(1);
+
+	draw_bg(bg_pattern, bg_gradient, gtime * 4.0f, RGBA32(0xff, 0xaa, 0x66, 0xff));
+
+    if (player.speed > 0.0f) {
+        t3d_anim_set_playing(&player.anim_walk, true);
+        t3d_anim_set_playing(&player.anim_idle, false);
+        t3d_anim_set_speed(&player.anim_walk, player.speed/3.0f + 0.15f);
+        t3d_anim_update(&player.anim_walk, frametime);
+    } else {
+        t3d_anim_set_playing(&player.anim_idle, true);
+        t3d_anim_set_playing(&player.anim_walk, false);
+        t3d_anim_update(&player.anim_idle, frametime);
+    }
+    t3d_skeleton_update(&player.skel);
+    t3d_mat4fp_from_srt_euler(player.mat_fp, player.scale.v, player.rotation.v, player.position.v);
+    rspq_block_run(player.dpl);
+}
+
+
+// 2D overlay render
+static void render_2d() {
+	rdpq_sync_pipe();
+
+    rdpq_text_printf(&textparms, FONT_HALODEK, 0, 60, "KEYCHAIN");
+    rdpq_text_printf(&textparms, FONT_HALODEK, 0, 100, "DEMO");
+    rdpq_text_printf(&descparms, FONT_BUILTIN_DEBUG_MONO, 20, 150, "Press A to detect keychain");
+}
+
 
 int main(void)
 {
+    // Initialize system
+	asset_init_compression(2);
+    wav64_init_compression(3);
+	dfs_init(DFS_DEFAULT_LOCATION);
+	rdpq_init();
+	joypad_init();
+    timer_init();
+    audio_init(32000, 8);
+    mixer_init(32);
 	sram_init();
 
-	display_init(RESOLUTION_320x240, DEPTH_32_BPP, 2, GAMMA_NONE, ANTIALIAS_RESAMPLE);
+    // Skippable libdragon logo
+    libdragon_logo();
+
+	// Load assets
+    wav64_open(&sfx_blip, "rom:/blip.wav64");
+
+    player_model = t3d_model_load("rom:/player.t3dm");
+
+	bg_pattern = sprite_load("rom:/pattern.i8.sprite");
+	bg_gradient = sprite_load("rom:/gradient.i8.sprite");
+
+    font_halo_dek = rdpq_font_load("rom:/HaloDek.font64");
+    rdpq_text_register_font(FONT_HALODEK, font_halo_dek);
+    rdpq_font_style(font_halo_dek, 0, &(rdpq_fontstyle_t){.color = RGBA32(0xFF, 0xFF, 0xFF, 0xFF) });
+	
+	debugf("Resources load OK\n");
+
+	// Setup display and tiny3d
+	
+	display_init(RESOLUTION_320x240, DEPTH_16_BPP, FB_COUNT, GAMMA_NONE, FILTERS_RESAMPLE_ANTIALIAS);
+
+	debugf("Display init OK\n");
+
+	t3d_init((T3DInitParams){});
+	viewport = t3d_viewport_create_buffered(FB_COUNT);
+  	rdpq_text_register_font(FONT_BUILTIN_DEBUG_MONO, rdpq_font_load_builtin(FONT_BUILTIN_DEBUG_MONO));
+
+	t3d_vec3_norm(&lightDirVec);
+
+	frameIdx = 0;
+	
+	debugf("T3D init OK\n");
+
+    setup();
+    play_menu_music();
+
+
+	// Main loop
+
+	while (true) {
+		frameIdx = (frameIdx + 1) % FB_COUNT;
+		frametime = display_get_delta_time();
+		gtime += frametime;
+
+		mixer_try_play();
+		joypad_poll();
+
+		// Game loop
+        if (!paused) {
+            update();
+        }
+
+		// Render
+		rdpq_attach(display_get(), display_get_zbuf());
+		render_3d();
+		render_2d();
+		rdpq_detach_show();
+	}
+
+    return 0;
+
+    /*
+
+	//display_init(RESOLUTION_320x240, DEPTH_32_BPP, 2, GAMMA_NONE, ANTIALIAS_RESAMPLE);
 	console_init();
 
 	printf("Dabao Keychain ROM\n\n");
@@ -102,7 +415,6 @@ int main(void)
         printGameSave(&gamesave);
     }
 
-    joypad_init();
 	while (true) {
 		joypad_poll();
         joypad_buttons_t pressed = joypad_get_buttons_pressed(JOYPAD_PORT_1);
@@ -234,5 +546,5 @@ int main(void)
                 printGameSave(&gamesave);
             }
         }
-	}
+	}*/
 }

@@ -50,4 +50,4 @@ dabao_sdk/
 The build script finds it automatically. Alternatively, add the toolchain's `bin/` folder to your system PATH.
 
 
-Building the N64 rom requires libdragon. Environment variable `N64_INST` must point to libdragon toolchain.
+Building the N64 rom requires libdragon and tiny3d. Environment variables `N64_INST` must point to libdragon toolchain and `T3D_INST` to tiny3d.

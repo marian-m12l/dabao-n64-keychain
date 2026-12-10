@@ -11,6 +11,7 @@
 
 
 static uint8_t aes_key[AES_KEY_256];
+static uint8_t key_id;
 
 
 static bool is_keyslot_empty(uint8_t* slot) {
@@ -22,10 +23,11 @@ static bool is_keyslot_empty(uint8_t* slot) {
     return true;
 }
 
-static bool generate_and_store_aes_key() {
+static bool generate_and_store_aes_key(uint8_t key_id) {
     // Generate 8 random words
     int rc = trng_generate((uint32_t*) aes_key, AES_KEY_256/4);
     if (rc == 0) {
+        aes_key[0] = key_id;
         (rram_write_page)(KEYSLOT, aes_key);
     } else {
         rram_erase_page(KEYSLOT);
@@ -34,8 +36,16 @@ static bool generate_and_store_aes_key() {
 }
 
 static void load_aes_key() {
+    key_id = aes_key[0];
     aes_set_key(aes_key, AES_KEY_256);
     memset(aes_key, 0, AES_KEY_256);
+}
+
+static bool erase_aes_key() {
+    key_id = 0;
+    memset(aes_key, 0, AES_KEY_256);
+    aes_set_key(aes_key, AES_KEY_256);
+    return rram_erase_page(KEYSLOT);
 }
 
 static uint32_t joybus_handler(uint32_t ilen, uint8_t* in, uint8_t* out) {
@@ -47,11 +57,16 @@ static uint32_t joybus_handler(uint32_t ilen, uint8_t* in, uint8_t* out) {
         case JOYBUS_COMMAND_ID_RESET:
             out[0] = 0xda;
             out[1] = 0xba;
-            out[2] = 0x00;
+            out[2] = key_id;
             return 3;
         case JOYBUS_COMMAND_ID_KEYCHAIN_INIT: {
-            bool ok = generate_and_store_aes_key();
+            bool ok = generate_and_store_aes_key(in[1]);
             load_aes_key();
+            out[0] = ok & 0xff;
+            return 1;
+        }
+        case JOYBUS_COMMAND_ID_KEYCHAIN_ERASE: {
+            bool ok = erase_aes_key();
             out[0] = ok & 0xff;
             return 1;
         }
@@ -76,16 +91,8 @@ int main(void)
 
     trng_init();
 
-    // Load or generate AES key
-    if (is_keyslot_empty((uint8_t*) KEYSLOT)) {
-        mini_printf("Generating new key\r\n");
-        bool ok = generate_and_store_aes_key();
-        mini_printf("Generate key: %s\r\n", (ok == 0) ? "OK" : "FAIL");
-        if (ok == 0) {
-            for (int i = 0; i < 8; i++)
-                mini_printf("  [%d] 0x%08x\r\n", i, ((uint32_t*) aes_key)[i]);
-        }
-    } else {
+    // Load AES key
+    if (!is_keyslot_empty((uint8_t*) KEYSLOT)) {
         mini_printf("Loading existing key @ 0x%08x\r\n", KEYSLOT);
         memcpy(aes_key, (uint8_t*) KEYSLOT, AES_KEY_256);
         for (int i = 0; i < 8; i++)

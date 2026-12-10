@@ -158,6 +158,15 @@ static bool payloadIsValid(slot_t* slot) {
     return slot->payload.magic == PAYLOAD_MAGIC;
 }
 
+static bool keyIsUnique(int key_id) {
+    for (int i=0; i<MAX_SLOTS; i++) {
+        if (key_id == save_slots[i].key_id) {
+            return false;
+        }
+    }
+    return true;
+}
+
 static bool send_joybus_command(
     size_t send_len,
     size_t recv_len,
@@ -297,8 +306,6 @@ static void init_global_state() {
 }
 
 static void init_slots() {
-    // TODO Load from SRAM (ciphered) or initialize empty slots ?
-
     // Read from SRAM
     sram_read(save_slots, 0, sizeof(save_slots));
 
@@ -310,16 +317,11 @@ static void init_slots() {
             // Ciphered payload
             printGameSave(&save_slots[i]);
         } else {
-            // TOOD Should initialize as an EMPTY SLOT
-            // TODO EMPTY SLOTS MUST NOT BE SAVED? NOT CIPHERED?
-            debugf("Initializing gamesave\n");
+            // Initialize empty slot
+            debugf("Initializing empty slot\n");
             memset(&save_slots[i], 0, sizeof(save_slots[i]));
             save_slots[i].magic = SAVE_MAGIC;
-            save_slots[i].payload.magic = PAYLOAD_MAGIC;
-            // TODO Initialize as empty slot
-            save_slots[i].payload.data = 0x11223344;
-            save_slots[i].payload.data2 = i;
-            save_slots[i].payload.data3 = i*2;
+            save_slots[i].key_id = 0;
             printGameSave(&save_slots[i]);
         }
     }
@@ -457,10 +459,10 @@ static void update() {
         case PLAYER_1_INIT_KEY:
         case PLAYER_2_INIT_KEY: {
             if (pressed.start) {
-                // TODO Compute available key id
-                // TODO rand() until no collision ?
-                global_state.key_id = 1 + rand() % 0xff;
-                // FIXME CHECK UNICITY !!
+                // Generate a random unique key id
+                do {
+                    global_state.key_id = 1 + rand() % 0xff;
+                } while (!keyIsUnique(global_state.key_id));
                 // TODO Init new key
                 debugf("Generate new key\n");
                 uint8_t tx[2] = { 0xda, global_state.key_id };
@@ -497,6 +499,48 @@ static void update() {
                     global_state.cursor = MAX_SLOTS - 1;
                 }
             }
+            // Erase slot
+            if (pressed.a && held.z) {
+                int i = global_state.cursor;
+                if (!slotIsEmpty(&save_slots[i]) && payloadIsValid(&save_slots[i]) && save_slots[i].key_id == global_state.key_id) {
+                    save_slots[i].key_id = 0;
+                    save_slots[i].payload.magic = PAYLOAD_MAGIC;
+                }
+                // Write to SRAM
+                sram_write(&save_slots, 0, sizeof(save_slots));
+            }
+            // TODO Erase key and all related slots
+            if (pressed.b && held.z) {
+                for (int i=0; i<MAX_SLOTS; i++) {
+                    // TODO Ignore empty/ciphered slots
+                    if (!slotIsEmpty(&save_slots[i]) && payloadIsValid(&save_slots[i]) && save_slots[i].key_id == global_state.key_id) {
+                        save_slots[i].key_id = 0;
+                        save_slots[i].payload.magic = PAYLOAD_MAGIC;
+                    }
+                }
+                // Write to SRAM
+                sram_write(&save_slots, 0, sizeof(save_slots));
+                // Erase key
+                debugf("Erase key\n");
+                global_state.key_id = 0;
+                uint8_t tx[1] = { 0xad };
+                uint8_t rx[1];
+                bool ok = send_joybus_command(1, 1, tx, rx);
+                if (ok) {
+                    debugf("rx: 0x%02X\n", rx[0]);
+                    if (rx[0] != 0x00) {
+                        debugf("Failed to erase key\n");
+                    } else {
+                        global_state.game_state--;  // PLAYER_n_INIT_KEY
+                        // TODO SFX ?? wav64_play(&sfx_blip, SFX_CHANNEL);
+                    }
+                } else {
+                    // TODO Add a way to move on in ares
+
+                    global_state.game_state--;  // PLAYER_n_INIT_KEY
+                    // TODO SFX ?? wav64_play(&sfx_blip, SFX_CHANNEL);
+                }
+            }
             // TODO On selection, copy existing slot into p1_active_slot (or initialize it empty)
             if (pressed.start) {
                 int i = global_state.cursor;
@@ -504,7 +548,6 @@ static void update() {
                 if (slotIsEmpty(&save_slots[i])) {
                     save_slots[i].key_id = global_state.key_id;
                     save_slots[i].payload.magic = PAYLOAD_MAGIC;
-                    save_slots[i].payload.data = 0x11111111;
                 }
                 // TODO Reject locked slots
                 if (!payloadIsValid(&save_slots[i])) {
@@ -621,105 +664,6 @@ static void update() {
     // Gameplay
     //  ???
 
-    // TODO Display <n> slots (empty / locked / unlocked)
-    // TODO Try unlocking all slots when plugging a keychain ?
-
-    // Detect NEWLY PLUGGED keychain(s)
-    // Probe controller ports 2-4 to locate keychain
-    if (port_keychain == -1) {    // FIXME Should always probe and detect plug/unplug events --> keep list of previously connected keychains per port ?
-    JOYPAD_PORT_FOREACH (port)
-    {
-        if (port != JOYPAD_PORT_1) {
-            uint8_t tx[1] = { JOYBUS_COMMAND_ID_IDENTIFY };
-            uint8_t rx[3];
-            bool ok = send_joybus_command(port, 1, 3, tx, rx);
-            if (!ok) {
-                debugf("FAILED joybus command 0x%02x\n", tx[0]);
-            } else {
-                debugf("rx: 0x%02X 0x%02X 0x%02X\n", rx[0], rx[1], rx[2]);
-                // Keychain ID is 0xdaba00
-                // TODO rx[2] should give the key status (id ? exists or not ?)
-                if (rx[0] == 0xda && rx[1] == 0xba && rx[2] == 0x00) {
-                    port_keychain = port;
-                    // TODO Try do decipher all slots --> fast enough to do immediately ?
-                    // TODO Need to identify the keychain uniquely
-                    for (int i=0; i<MAX_SLOTS; i++) {
-                        if (payloadIsValid(&save_slots[i])) {
-                            debugf("Cannot decipher a valid payload\n");
-                        } else {
-                            decipher_slots[i]++;
-                            bool ok = decipher(save_slots[i].raw);
-                            if (ok) {
-                                decipher_slots_ok[i]++;
-                            }
-                            printGameSave(&save_slots[i]);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    }
-
-    joypad_buttons_t pressed = joypad_get_buttons_pressed(JOYPAD_PORT_1);
-    if (pressed.a) {
-        wav64_play(&sfx_blip, SFX_CHANNEL);
-    }
-    if (pressed.start) {
-        if (port_keychain != -1) {
-            // TODO Cipher and save ?
-            for (int i=0; i<MAX_SLOTS; i++) {
-                if (!payloadIsValid(&save_slots[i])) {
-                    debugf("Cannot cipher an invalid payload\n");
-                } else {
-                    cipher_slots[i]++;
-                    bool ok = cipher(save_slots[i].raw);
-                    if (ok) {
-                        cipher_slots_ok[i]++;
-                    }
-                    printGameSave(&save_slots[i]);
-                }
-            }
-
-            // Write to SRAM
-            sram_write(&save_slots, 0, sizeof(save_slots));
-            debugf("Stored into SRAM: %d bytes\n", sizeof(save_slots));
-        }
-    }
-    if (pressed.z) {
-        if (port_keychain != -1) {
-            // TODO DEBUG Try to decipher all slots
-            for (int i=0; i<MAX_SLOTS; i++) {
-                if (payloadIsValid(&save_slots[i])) {
-                    debugf("Cannot decipher a valid payload\n");
-                } else {
-                    decipher_slots[i]++;
-                    bool ok = decipher(save_slots[i].raw);
-                    if (ok) {
-                        decipher_slots_ok[i]++;
-                    }
-                    printGameSave(&save_slots[i]);
-                }
-            }
-        }
-    }
-    if (pressed.d_up) {
-        if (!payloadIsValid(&save_slots[0])) {
-            debugf("Cannot alter an invalid payload\n");
-        } else {
-            save_slots[0].payload.data++;
-            printGameSave(&save_slots[0]);
-        }
-    }
-    if (pressed.d_down) {
-        if (!payloadIsValid(&save_slots[0])) {
-            debugf("Cannot alter an invalid payload\n");
-        } else {
-            save_slots[0].payload.data--;
-            printGameSave(&save_slots[0]);
-        }
-    }
-
     // TODO Handle player movements
     player.rotation.v[1] = gtime * M_PI/4;
 */
@@ -768,14 +712,17 @@ static void draw_slot(int i, slot_t* slot) {
     static rdpq_textparms_t slotparms = { .align = ALIGN_CENTER, .width = 70, };
     rdpq_text_printf(&slotparms, FONT_BUILTIN_DEBUG_MONO, 20 + i*70, y, "Slot #%d", i+1);
     rdpq_text_printf(&slotparms, FONT_BUILTIN_DEBUG_MONO, 20 + i*70, y+10, "Key #%d", slot->key_id);
-    // TODO Print public metadata
-    rdpq_text_printf(&slotparms, FONT_BUILTIN_DEBUG_MONO, 20 + i*70, y+20, "%s", payloadIsValid(slot) ? "Unlocked" : "Locked");
-    rdpq_text_printf(&slotparms, FONT_BUILTIN_DEBUG_MONO, 20 + i*70, y+30, "0x%08lx", slot->payload.magic);
-    //if (payloadIsValid(&save_slots[i])) {
-        rdpq_text_printf(&slotparms, FONT_BUILTIN_DEBUG_MONO, 20 + i*70, y+40, "0x%08lx", slot->payload.data);
-        rdpq_text_printf(&slotparms, FONT_BUILTIN_DEBUG_MONO, 20 + i*70, y+50, "%ld", slot->payload.data2);
-        rdpq_text_printf(&slotparms, FONT_BUILTIN_DEBUG_MONO, 20 + i*70, y+60, "%ld", slot->payload.data3);
-    //}
+    if (slotIsEmpty(slot)) {
+        rdpq_text_printf(&slotparms, FONT_BUILTIN_DEBUG_MONO, 20 + i*70, y+20, "EMPTY");
+    } else {
+        rdpq_text_printf(&slotparms, FONT_BUILTIN_DEBUG_MONO, 20 + i*70, y+20, "%s", payloadIsValid(slot) ? "Unlocked" : "Locked");
+        rdpq_text_printf(&slotparms, FONT_BUILTIN_DEBUG_MONO, 20 + i*70, y+30, "0x%08lx", slot->payload.magic);
+        if (payloadIsValid(slot)) {
+            rdpq_text_printf(&slotparms, FONT_BUILTIN_DEBUG_MONO, 20 + i*70, y+40, "0x%08lx", slot->payload.data);
+            rdpq_text_printf(&slotparms, FONT_BUILTIN_DEBUG_MONO, 20 + i*70, y+50, "%ld", slot->payload.data2);
+            rdpq_text_printf(&slotparms, FONT_BUILTIN_DEBUG_MONO, 20 + i*70, y+60, "%ld", slot->payload.data3);
+        }
+    }
 }
 
 
@@ -842,8 +789,9 @@ static void render_2d() {
 		case PLAYER_1_SELECT:
         case PLAYER_2_SELECT: {
             rdpq_text_printf(&textparms, FONT_HALODEK, 0, 60, "P%d SELECT", global_state.player + 1);
-            rdpq_text_printf(&descparms, FONT_BUILTIN_DEBUG_MONO, 20, 110, "Select your character");
-            rdpq_text_printf(&descparms, FONT_BUILTIN_DEBUG_MONO, 20, 120, "Cursor: %d", global_state.cursor);
+            rdpq_text_printf(&descparms, FONT_BUILTIN_DEBUG_MONO, 20, 90, "Select your character");
+            rdpq_text_printf(&descparms, FONT_BUILTIN_DEBUG_MONO, 20, 100, "Cursor: %d", global_state.cursor);
+            rdpq_text_printf(&descparms, FONT_BUILTIN_DEBUG_MONO, 20, 110, "Key ID: %d", global_state.key_id);
             // TODO Display all slots (ciphered, deciphered, empty)
             for (int i=0; i<MAX_SLOTS; i++) {
                 draw_slot(i, &save_slots[i]);
@@ -883,28 +831,6 @@ static void render_2d() {
             break;
         }
     }
-/*
-    //rdpq_text_printf(&descparms, FONT_BUILTIN_DEBUG_MONO, 20, 140, "Press A to detect keychain");
-
-    // TODO Render character slots
-    int y = 130;
-    static rdpq_textparms_t slotparms = { .align = ALIGN_CENTER, .width = 70, };
-    for (int i=0; i<MAX_SLOTS; i++) {
-        rdpq_text_printf(&slotparms, FONT_BUILTIN_DEBUG_MONO, 20 + i*70, y, "Slot #%d", i+1);
-        // TODO Print public metadata
-        rdpq_text_printf(&slotparms, FONT_BUILTIN_DEBUG_MONO, 20 + i*70, y+10, "%s", payloadIsValid(&save_slots[i]) ? "Unlocked" : "Locked");
-        rdpq_text_printf(&slotparms, FONT_BUILTIN_DEBUG_MONO, 20 + i*70, y+20, "0x%08lx", save_slots[i].payload.magic);
-        //if (payloadIsValid(&save_slots[i])) {
-            rdpq_text_printf(&slotparms, FONT_BUILTIN_DEBUG_MONO, 20 + i*70, y+30, "0x%08lx", save_slots[i].payload.data);
-            rdpq_text_printf(&slotparms, FONT_BUILTIN_DEBUG_MONO, 20 + i*70, y+40, "%ld", save_slots[i].payload.data2);
-            rdpq_text_printf(&slotparms, FONT_BUILTIN_DEBUG_MONO, 20 + i*70, y+50, "%ld", save_slots[i].payload.data3);
-            rdpq_text_printf(&slotparms, FONT_BUILTIN_DEBUG_MONO, 20 + i*70, y+60, "c: %d/%d", cipher_slots_ok[i], cipher_slots[i]);
-            rdpq_text_printf(&slotparms, FONT_BUILTIN_DEBUG_MONO, 20 + i*70, y+70, "d: %d/%d", decipher_slots_ok[i], decipher_slots[i]);
-        //}
-    }
-
-    rdpq_text_printf(&descparms, FONT_BUILTIN_DEBUG_MONO, 20, 225, "port_keychain: %d", port_keychain);
-*/
 }
 
 
@@ -996,165 +922,4 @@ int main(void)
 	}
 
     return 0;
-
-    /*
-
-	//display_init(RESOLUTION_320x240, DEPTH_32_BPP, 2, GAMMA_NONE, ANTIALIAS_RESAMPLE);
-	console_init();
-
-	printf("Dabao Keychain ROM\n\n");
-	console_render();
-
-	// Read from SRAM
-    save_t gamesave;
-	data_cache_hit_writeback_invalidate(&gamesave, sizeof(gamesave));
-	sram_read(&gamesave, 0, sizeof(gamesave));
-
-    printf("gamesave.magic.magic=0x%08lx\n", gamesave.magic);
-    if (gamesave.magic == SAVE_MAGIC) {
-        // Loaded successfully
-        printf("FOUND game save\n");
-        // Ciphered payload
-        printGameSave(&gamesave);
-    } else {
-        printf("Initializing gamesave\n");
-        memset(&gamesave, 0, sizeof(gamesave));
-        gamesave.magic = SAVE_MAGIC;
-        gamesave.payload.magic = PAYLOAD_MAGIC;
-        gamesave.payload.data = 0x11223344;
-        printGameSave(&gamesave);
-    }
-
-	while (true) {
-		joypad_poll();
-        joypad_buttons_t pressed = joypad_get_buttons_pressed(JOYPAD_PORT_1);
-
-        if (pressed.a) {
-            // Probe controller ports 2-4 to locate keychain
-            JOYPAD_PORT_FOREACH (port)
-            {
-                if (port != JOYPAD_PORT_1) {
-                    uint8_t tx[1] = { JOYBUS_COMMAND_ID_IDENTIFY };
-                    uint8_t rx[3];
-                    bool ok = send_joybus_command(port, 1, 3, tx, rx);
-                    if (!ok) {
-                        printf("FAILED joybus command 0x%02x\n", tx[0]);
-                    } else {
-                        printf("rx: 0x%02X 0x%02X 0x%02X\n", rx[0], rx[1], rx[2]);
-                        // Keychain ID is 0xdaba00
-                        // TODO rx[2] should give the key status (id ? exists or not ?)
-                        if (rx[0] == 0xda && rx[1] == 0xba && rx[2] == 0x00) {
-                            port_keychain = port;
-                            printf("Keychain port #%d\n", port);
-                        }
-                    }
-                }
-            }
-            printf("\n");
-		}
-
-        if (pressed.b) {
-            if (port_keychain != -1) {
-                printf("Generate new key\n");
-                uint8_t tx[1] = { 0xda };
-                uint8_t rx[1];
-                bool ok = send_joybus_command(port_keychain, 1, 1, tx, rx);
-                if (!ok) {
-                    printf("FAILED joybus command 0x%02x\n", tx[0]);
-                } else {
-                    printf("rx: 0x%02X\n", rx[0]);
-                }
-            }
-        }
-
-        if (pressed.c_right) {
-            if (port_keychain != -1) {
-                if (!payloadIsValid(&gamesave)) {
-                    printf("Cannot cipher an invalid payload\n");
-                } else {
-                    // Cipher
-                    uint8_t tx[17];
-                    tx[0] = 0xba;
-                    memcpy(&tx[1], gamesave.raw, sizeof(gamesave.raw));
-                    uint8_t rx[16];
-                    bool ok = send_joybus_command(port_keychain, 17, 16, tx, rx);
-                    if (!ok) {
-                        printf("FAILED joybus command 0x%02x\n", tx[0]);
-                    } else {
-                        printf("rx: 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X\n", rx[0], rx[1], rx[2], rx[3], rx[4], rx[5], rx[6], rx[7]);
-                        printf("rx: 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X\n", rx[8], rx[9], rx[10], rx[11], rx[12], rx[13], rx[14], rx[15]);
-                        memcpy(gamesave.raw, rx, sizeof(rx));
-                        printf("Ciphered payload: %d bytes\n", sizeof(rx));
-                        printGameSave(&gamesave);
-                    }
-                }
-            }
-        }
-
-        if (pressed.c_left) {
-            if (port_keychain != -1) {
-                if (payloadIsValid(&gamesave)) {
-                    printf("Cannot decipher a valid payload\n");
-                } else {
-                    // Decipher
-                    uint8_t tx[17];
-                    tx[0] = 0xab;
-                    memcpy(&tx[1], gamesave.raw, sizeof(gamesave.raw));
-                    uint8_t rx[16];
-                    bool ok = send_joybus_command(port_keychain, 17, 16, tx, rx);
-                    if (!ok) {
-                        printf("FAILED joybus command 0x%02x\n", tx[0]);
-                    } else {
-                        printf("rx: 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X\n", rx[0], rx[1], rx[2], rx[3], rx[4], rx[5], rx[6], rx[7]);
-                        printf("rx: 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X\n", rx[8], rx[9], rx[10], rx[11], rx[12], rx[13], rx[14], rx[15]);
-                        memcpy(gamesave.raw, rx, sizeof(rx));
-                        printf("Deciphered payload: %d bytes\n", sizeof(rx));
-                        printGameSave(&gamesave);
-                    }
-                }
-            }
-        }
-
-        if (pressed.c_up) {
-            if (port_keychain != -1) {
-                if (payloadIsValid(&gamesave)) {
-                    printf("Cannot write a valid payload\n");
-                } else {
-                    // Write to SRAM
-                    data_cache_hit_writeback_invalidate(&gamesave, sizeof(gamesave));
-                    sram_write(&gamesave, 0, sizeof(gamesave));
-                    printf("Stored into SRAM: %d bytes\n", sizeof(gamesave));
-                    printGameSave(&gamesave);
-                }
-            }
-        }
-
-        if (pressed.c_down) {
-            if (port_keychain != -1) {
-                // Read from SRAM
-                data_cache_hit_writeback_invalidate(&gamesave, sizeof(gamesave));
-                sram_read(&gamesave, 0, sizeof(gamesave));
-                printf("Loaded from SRAM: %d bytes\n", sizeof(gamesave));
-                printGameSave(&gamesave);
-            }
-        }
-
-        if (pressed.d_up) {
-            if (!payloadIsValid(&gamesave)) {
-                printf("Cannot alter an invalid payload\n");
-            } else {
-                gamesave.payload.data++;
-                printGameSave(&gamesave);
-            }
-        }
-
-        if (pressed.d_down) {
-            if (!payloadIsValid(&gamesave)) {
-                printf("Cannot alter an invalid payload\n");
-            } else {
-                gamesave.payload.data--;
-                printGameSave(&gamesave);
-            }
-        }
-	}*/
 }

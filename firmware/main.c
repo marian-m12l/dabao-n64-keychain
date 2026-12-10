@@ -13,12 +13,6 @@
 static uint8_t aes_key[AES_KEY_256];
 
 
-static void print_hex(const uint8_t *data, uint32_t len)
-{
-    for (uint32_t i = 0; i < len; i++)
-        mini_printf("%02x", data[i]);
-}
-
 static bool is_keyslot_empty(uint8_t* slot) {
     for (int i=0; i<AES_KEY_256; i++) {
         if (slot[i] != 0xff) {

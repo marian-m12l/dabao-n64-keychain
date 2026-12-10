@@ -54,6 +54,7 @@ $(BUILD_DIR)/$(TARGET).dfs: $(assets_conv)
 $(BUILD_DIR)/$(TARGET).elf: $(src:%.c=$(BUILD_DIR)/%.o) $(src:%.S=$(BUILD_DIR)/%.o)
 
 $(TARGET).z64: N64_ROM_TITLE="N64 KEYCHAIN ROM"
+$(TARGET).z64: N64_ROM_SAVETYPE = sram256k
 $(TARGET).z64: $(BUILD_DIR)/$(TARGET).dfs
 
 # We trick make into ignoring the %.z64 rules from libdragon's n64.mk

@@ -14,11 +14,6 @@ static bio_joybus_handler_t joybus_handler;
 static uint8_t joybus_command[MAX_PAYLOAD_LEN];
 static uint8_t joybus_response[MAX_PAYLOAD_LEN];
 
-static void print_hex(const uint8_t *data, uint32_t len) {
-    for (uint32_t i = 0; i < len; i++)
-        mini_printf("%02x", data[i]);
-}
-
 static void fifo0_to_buffer(int ilength) {
     // TODO Make sure level matches ilength
     int level = bio_fifo_level(0);
@@ -82,9 +77,6 @@ static void on_bio(uint32_t ev) {
 
         // Push response buffer on FIFO2
         buffer_to_fifo2(olength);
-
-        mini_printf("IN(%d):\r\n", ilength); print_hex(joybus_command, ilength); mini_printf("\r\n");
-        mini_printf("OUT(%d):\r\n", olength); print_hex(joybus_response, olength); mini_printf("\r\n");
     }
 }
 
@@ -101,6 +93,4 @@ void bio_joybus_init(bio_joybus_handler_t handler) {
     irq_init();
     irq_set_handler(IRQ_ARRAY10, on_bio);
     irq_enable_events(IRQ_ARRAY10, 1u << 3);
-
-    mini_printf("BIO core 0 running joybus program.\r\n");
 }

@@ -10,18 +10,31 @@
 #include "../shared/joybus.h"
 #include "logo.h"
 
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wswitch"
+#pragma GCC diagnostic ignored "-Wunused-function"
+#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
+#define CUTE_C2_IMPLEMENTATION
+#include "cute_c2.h"
+#pragma GCC diagnostic pop
+
 #define T3D_MODEL_SCALE (64)
 #define PLAYER_SCALE (0.2f)
+#define ROOM_SCALE (1.25f)
+#define COIN_SCALE (6.0f)
+#define BILLBOARD_YOFFSET (15.0f)
 
 #define FB_COUNT (3)
 #define MUSIC_CHANNEL (4)
 #define SFX_CHANNEL (2)
 #define FONT_HALODEK (2)
+#define FONT_BILLBOARD (3)
 
 #define SAVE_MAGIC (0xdaba0064)
 #define PAYLOAD_MAGIC (0x64daba00)
 
 #define MAX_SLOTS (4)
+#define MAX_COINS (10)
 
 // TODO Add CRC to payload ? public metadata ?
 
@@ -56,33 +69,57 @@ typedef struct {
     float w;
     float h;
     float max_y;
-    bool hidden;
+} room_t;
+
+typedef struct {
+    T3DModel* model;
+    T3DMat4FP* mat_fp;
+    rspq_block_t* dpl;
+    T3DVec3 scale;
+    T3DVec3 rotation;
+    T3DVec3 position;
+    T3DVec3 direction;
+    float w;
+    float h;
+    float max_y;
     color_t color;
     T3DSkeleton skel;
     T3DAnim anim_idle;
     T3DAnim anim_walk;
-    T3DAnim anim_act;
-    T3DAnim anim_attack;
-    T3DAnim anim_hurt;
     T3DAnim anim_win;
     T3DAnim anim_lose;
     float speed;
-    float action_playing_time;
-    float attack_playing_time;
-    float hurt_playing_time;
+    c2AABB bbox;
 } player_t;
 
+typedef struct {
+    T3DModel* model;
+    T3DMat4FP* mat_fp;
+    rspq_block_t* dpl;
+    T3DVec3 scale;
+    T3DVec3 rotation;
+    T3DVec3 position;
+    T3DVec3 direction;
+    float w;
+    float h;
+    float max_y;
+    c2AABB bbox;
+    bool spawned;
+} coin_t;
+
 static T3DViewport viewport;
-static T3DVec3 camPos = {{ 0.0f, 70.0f, 120.0f }};
-static T3DVec3 camTarget = {{0,0,0}};
+static T3DVec3 camPos = {{ 0.0f, 160.0f, 200.0f }};
+static T3DVec3 camTarget = {{0, 0, 40.0f}};
 static uint8_t colorAmbient[4] = {80, 80, 100, 0xFF};
 static uint8_t colorDir[4]     = {0xEE, 0xAA, 0xAA, 0xFF};
-static T3DVec3 lightDirVec = {{-1.0f, 1.0f, 1.0f}};
+static T3DVec3 lightDirVec = {{1.0f, 1.0f, 1.0f}};
 static int frameIdx = 0;
 static float frametime;
 static float gtime;
 
+static T3DModel* room_model;
 static T3DModel* player_model;
+static T3DModel* coin_model;
 
 static sprite_t* bg_pattern;
 static sprite_t* bg_gradient;
@@ -92,20 +129,21 @@ static wav64_t sfx_blip;
 static wav64_t sfx_denied;
 
 static rdpq_font_t *font_halo_dek;
+static rdpq_font_t *fontbill;
 static rdpq_textparms_t textparms = { .align = ALIGN_CENTER, .width = 320, };
 static rdpq_textparms_t descparms = { .align = ALIGN_CENTER, .width = 280, .height = 120, .wrap = WRAP_WORD };
 
 
-static bool paused = false;
-static int port_keychain = -1;
-static player_t player;
 static slot_t save_slots[MAX_SLOTS];
 
-// TODO DEBUG
-static int cipher_slots[MAX_SLOTS];
-static int cipher_slots_ok[MAX_SLOTS];
-static int decipher_slots[MAX_SLOTS];
-static int decipher_slots_ok[MAX_SLOTS];
+// Room
+static room_t room;
+
+// Players
+static player_t players[2];
+
+// Coins
+static coin_t coins[MAX_COINS];
 
 
 typedef enum {
@@ -337,62 +375,135 @@ static void init_slots() {
         }
     }
 }
-static void init_player() {
-
-    player.w = 1.42f * PLAYER_SCALE * T3D_MODEL_SCALE;
-    player.h = player.w;    // Player is expected to be a square for collisions and pathfinding
-    player.max_y = 3.60f * PLAYER_SCALE * T3D_MODEL_SCALE;
-    player.scale = (T3DVec3){{PLAYER_SCALE, PLAYER_SCALE, PLAYER_SCALE}};
-    player.rotation = (T3DVec3){{0, M_PI/4, 0}};
-    player.position = (T3DVec3){{0, 0, 0}};
-    player.direction = (T3DVec3){{0, 0, 0}};
-    player.model = player_model;
-    player.mat_fp = malloc_uncached(sizeof(T3DMat4FP));
-    player.skel = t3d_skeleton_create(player.model);
-    player.anim_idle = t3d_anim_create(player.model, "Action_Base");
-    t3d_anim_attach(&player.anim_idle, &player.skel);
-    player.anim_walk = t3d_anim_create(player.model, "Action_Marche");
-    t3d_anim_attach(&player.anim_walk, &player.skel);
-    t3d_anim_set_playing(&player.anim_walk, false);
-    player.anim_act = t3d_anim_create(player.model, "Action_Act");
-    t3d_anim_attach(&player.anim_act, &player.skel);
-    t3d_anim_set_looping(&player.anim_act, false);
-    t3d_anim_set_playing(&player.anim_act, false);
-    player.anim_attack = t3d_anim_create(player.model, "Action_Attack");
-    t3d_anim_attach(&player.anim_attack, &player.skel);
-    t3d_anim_set_looping(&player.anim_attack, false);
-    t3d_anim_set_playing(&player.anim_attack, false);
-    player.anim_hurt = t3d_anim_create(player.model, "Action_Hurt");
-    t3d_anim_attach(&player.anim_hurt, &player.skel);
-    t3d_anim_set_looping(&player.anim_hurt, false);
-    t3d_anim_set_playing(&player.anim_hurt, false);
-    player.anim_win = t3d_anim_create(player.model, "Action_Win");
-    t3d_anim_attach(&player.anim_win, &player.skel);
-    player.anim_lose = t3d_anim_create(player.model, "Action_Lose");
-    t3d_anim_attach(&player.anim_lose, &player.skel);
-    player.color = RGBA32(255, 0, 0, 255);  // TODO User should select its color ?! --> don't store in rspq block ?! or renew it when changing color ?
-    t3d_mat4fp_from_srt_euler(player.mat_fp, player.scale.v, player.rotation.v, player.position.v);
+static c2AABB player_bounding_box(player_t* actor) {
+    c2AABB bb;
+    float w = actor->w;
+    float h = actor->h;
+    bb.min = c2V(actor->position.v[0] - w/2.0f, actor->position.v[2] - h/2.0f);
+    bb.max = c2V(actor->position.v[0] + w/2.0f, actor->position.v[2] + h/2.0f);
+    return bb;
+}
+static c2AABB coin_bounding_box(coin_t* actor) {
+    c2AABB bb;
+    float w = actor->w;
+    float h = actor->h;
+    bb.min = c2V(actor->position.v[0] - w/2.0f, actor->position.v[2] - h/2.0f);
+    bb.max = c2V(actor->position.v[0] + w/2.0f, actor->position.v[2] + h/2.0f);
+    return bb;
+}
+static void init_game() {
+    // Init room
+    room.scale = (T3DVec3){{ROOM_SCALE, ROOM_SCALE, ROOM_SCALE}};
+    room.rotation = (T3DVec3){{0, 0, 0}};
+    room.position = (T3DVec3){{0, 0, 0}};
+    room.w = 4.8 * ROOM_SCALE * T3D_MODEL_SCALE;
+    room.h = 4.8 * ROOM_SCALE * T3D_MODEL_SCALE;
+    room.max_y = 1.81f * ROOM_SCALE * T3D_MODEL_SCALE;
+    room.model = room_model;
+    room.mat_fp = malloc_uncached(sizeof(T3DMat4FP));
+    t3d_mat4fp_from_srt_euler(room.mat_fp, room.scale.v, room.rotation.v, room.position.v);
     rspq_block_begin();
-        t3d_matrix_push(player.mat_fp);
-        rdpq_set_prim_color(player.color);
-        t3d_model_draw_skinned(player.model, &player.skel);
+        t3d_matrix_push(room.mat_fp);
+        t3d_model_draw(room.model);
         t3d_matrix_pop(1);
-    player.dpl = rspq_block_end();
-    player.speed = 0.0f;
-    player.action_playing_time = 0;
-    player.attack_playing_time = 0;
-    player.hurt_playing_time = 0;
-    player.hidden = false;
+    room.dpl = rspq_block_end();
+
+    // Init coins (hidden)
+    for (int i=0; i<MAX_COINS; i++) {
+        coins[i].w = 0.1f * COIN_SCALE * T3D_MODEL_SCALE;
+        coins[i].h = coins[i].w;
+        coins[i].max_y = 0.42f * COIN_SCALE * T3D_MODEL_SCALE;
+        coins[i].scale = (T3DVec3){{1, 1, 1}};
+        coins[i].rotation = (T3DVec3){{0, 0, 0}};
+        coins[i].position = (T3DVec3){{0, 0, 0}};
+        coins[i].direction = (T3DVec3){{0, 0, 0}};
+        coins[i].bbox = coin_bounding_box(&coins[i]);
+        coins[i].model = coin_model;
+        coins[i].mat_fp = malloc_uncached(sizeof(T3DMat4FP));
+        t3d_mat4fp_from_srt_euler(coins[i].mat_fp, coins[i].scale.v, coins[i].rotation.v, coins[i].position.v);
+        rspq_block_begin();
+            t3d_matrix_push(coins[i].mat_fp);
+            t3d_model_draw(coins[i].model);
+            t3d_matrix_pop(1);
+        coins[i].dpl = rspq_block_end();
+        coins[i].spawned = false;
+    }
+    
+
+    // Init players
+    //T3DModel* player_model = t3d_model_load("rom:/player.t3dm");
+    for (int i=0; i<2; i++) {
+        players[i].w = 1.42f * PLAYER_SCALE * T3D_MODEL_SCALE;
+        players[i].h = players[i].w;    // Player is expected to be a square for collisions and pathfinding
+        players[i].max_y = 3.60f * PLAYER_SCALE * T3D_MODEL_SCALE;
+        players[i].scale = (T3DVec3){{PLAYER_SCALE, PLAYER_SCALE, PLAYER_SCALE}};
+        players[i].rotation = (T3DVec3){{0, ((i%2==0) ? -1 : 1) * ((i/2==0) ? 1 : 3) * M_PI/4, 0}};
+        //float slot_w = (room.w-2*FURNITURE_KEEPOUT)/(FURNITURES_COLS-1);
+        //float slot_h = (room.h-2*FURNITURE_KEEPOUT)/(FURNITURES_ROWS-1);
+        //players[i].position = (T3DVec3){{
+        //    ((i%2==0) ? -1 : 1) * (room.w/2.0f - FURNITURE_KEEPOUT - slot_w/2.0f),
+        //    0,
+        //    ((i/2==0) ? -1 : 1) * (room.h/2.0f - FURNITURE_KEEPOUT - slot_h/2.0f)
+        //}};
+        players[i].position = (T3DVec3){{
+            (room.w/4) * (-1 + i*2),
+            0,
+            0   //room.h/2
+        }};
+        players[i].direction = (T3DVec3){{0, 0, 0}};
+        players[i].bbox = player_bounding_box(&players[i]);
+        players[i].model = player_model;
+        players[i].mat_fp = malloc_uncached(sizeof(T3DMat4FP));
+        players[i].skel = t3d_skeleton_create(players[i].model);
+        players[i].anim_idle = t3d_anim_create(players[i].model, "Action_Base");
+        t3d_anim_attach(&players[i].anim_idle, &players[i].skel);
+        players[i].anim_walk = t3d_anim_create(players[i].model, "Action_Marche");
+        t3d_anim_attach(&players[i].anim_walk, &players[i].skel);
+        t3d_anim_set_playing(&players[i].anim_walk, false);
+        players[i].anim_win = t3d_anim_create(players[i].model, "Action_Win");
+        t3d_anim_attach(&players[i].anim_win, &players[i].skel);
+        players[i].anim_lose = t3d_anim_create(players[i].model, "Action_Lose");
+        t3d_anim_attach(&players[i].anim_lose, &players[i].skel);
+        players[i].color = RGBA32(global_state.players[i].slot.payload.data % 256, 0, 0, 255);  // FIXME customized color
+        t3d_mat4fp_from_srt_euler(players[i].mat_fp, players[i].scale.v, players[i].rotation.v, players[i].position.v);
+        rspq_block_begin();
+            t3d_matrix_push(players[i].mat_fp);
+            rdpq_set_prim_color(players[i].color);
+            t3d_model_draw_skinned(players[i].model, &players[i].skel);
+            t3d_matrix_pop(1);
+        players[i].dpl = rspq_block_end();
+        players[i].speed = 0.0f;
+    }
+
+    // Init fonts
+    for (size_t i = 0; i < 2; i++) {
+        rdpq_font_style(fontbill, i, &(rdpq_fontstyle_t){ .color = RGBA32(global_state.players[i].slot.payload.data % 256, 0, 0, 255) });  // FIXME customized color
+    }
+}
+static void free_game() {
+    rspq_block_free(room.dpl);
+    free_uncached(room.mat_fp);
+    for (int i=0; i<MAX_COINS; i++) {
+        rspq_block_free(coins[i].dpl);
+        free_uncached(coins[i].mat_fp);
+    }
+    for (int i=0; i<2; i++) {
+        rspq_block_free(players[i].dpl);
+        t3d_skeleton_destroy(&players[i].skel);
+        t3d_anim_destroy(&players[i].anim_idle);
+        t3d_anim_destroy(&players[i].anim_walk);
+        t3d_anim_destroy(&players[i].anim_win);
+        t3d_anim_destroy(&players[i].anim_lose);
+        free_uncached(players[i].mat_fp);
+    }
 }
 static void setup() {
     init_global_state();
-
     init_slots();
-    init_player();
 }
 static void update() {
     // TODO During scene setup / state transition ?
-	t3d_viewport_set_projection(&viewport, T3D_DEG_TO_RAD(45.0f), 10.0f, 150.0f);
+	t3d_viewport_set_projection(&viewport, T3D_DEG_TO_RAD(90.0f), 20.0f, 200.0f);
 	t3d_viewport_look_at(&viewport, &camPos, &camTarget, &(T3DVec3){{0,1,0}});
 
     joypad_buttons_t pressed[] = {
@@ -677,27 +788,105 @@ static void update() {
                 global_state.remaining += global_state.players[0].bet + global_state.players[1].bet;
                 global_state.players[0].ready = false;
                 global_state.players[1].ready = false;
+                init_game();
             }
             break;
         }
 		case IN_GAME: {
             // TODO Player movements + coins spawn
             for (int i=0; i<2; i++) {
-                if (pressed[i].a && global_state.spawned > 0) {
-                    global_state.players[i].collected++;
-                    global_state.spawned--;
+                joypad_inputs_t joypad = joypad_get_inputs(i);
+                T3DVec3 newDir = {0};
+                newDir.v[0] = (float)joypad.stick_x * 0.10f;
+                newDir.v[2] = -(float)joypad.stick_y * 0.10f;
+                float speed = sqrtf(t3d_vec3_len2(&newDir));
+                // Smooth movements and stop
+                if(speed > 0.15f) {
+                    newDir.v[0] /= speed;
+                    newDir.v[2] /= speed;
+                    players[i].direction = newDir;
+                    float newAngle = -atan2f(players[i].direction.v[0], players[i].direction.v[2]);
+                    players[i].rotation.v[1] = t3d_lerp_angle(players[i].rotation.v[1], newAngle, 0.5f);
+                    players[i].speed = t3d_lerp(players[i].speed, speed * 0.3f, 0.15f);
+                } else {
+                    players[i].speed = 0.0f;
+                }
+                // Move player
+                players[i].position.v[0] += players[i].direction.v[0] * players[i].speed;
+                players[i].position.v[2] += players[i].direction.v[2] * players[i].speed;
+            }
+
+            // Collision handling
+            for (size_t i = 0; i < 2; i++) {
+                // Players cannot move outside the room
+                if(players[i].position.v[0] < -(room.w/2.0f - players[i].w/2.0f))   players[i].position.v[0] = -(room.w/2.0f - players[i].w/2.0f);
+                if(players[i].position.v[0] >  (room.w/2.0f - players[i].w/2.0f))   players[i].position.v[0] =  (room.w/2.0f - players[i].w/2.0f);
+                if(players[i].position.v[2] < -(room.h/2.0f - players[i].h/2.0f))   players[i].position.v[2] = -(room.h/2.0f - players[i].h/2.0f);
+                if(players[i].position.v[2] >  (room.h/2.0f - players[i].h/2.0f))   players[i].position.v[2] =  (room.h/2.0f - players[i].h/2.0f);
+                // Coins
+                for (int j=0; j<MAX_COINS; j++) {
+                    if (coins[j].spawned) {
+                        c2Manifold m;
+                        c2AABBtoAABBManifold(players[i].bbox, coins[j].bbox, &m);
+                        if (m.count && m.depths[0] > 0) {
+                            // Collect coin
+                            coins[j].spawned = false;
+                            global_state.players[i].collected++;
+                            global_state.spawned--;
+                        }
+                    }
+                }
+                // Other players
+                for (int j=0; j<2; j++) {
+                    if (i != j) {
+                        c2Manifold m;
+                        c2AABBtoAABBManifold(players[i].bbox, players[j].bbox, &m);
+                        if (m.count && m.depths[0] > 0) {
+                            players[i].position.v[0] -= m.n.x * m.depths[0]/2.0f;
+                            players[i].position.v[2] -= m.n.y * m.depths[0]/2.0f;
+                            players[j].position.v[0] += m.n.x * m.depths[0]/2.0f;
+                            players[j].position.v[2] += m.n.y * m.depths[0]/2.0f;
+                            players[i].bbox = player_bounding_box(&players[i]);
+                            players[j].bbox = player_bounding_box(&players[j]);
+                        }
+                    }
                 }
             }
-            // TODO Random spawn
-            // FIXME MAX_SPAWN 10 coins at once ?
-            if (global_state.remaining > 0 && global_state.spawned < 10 && (rand() % 100) > 96) {
-                global_state.spawned++;
-                global_state.remaining--;
+
+            // Update bounding boxes
+            for (size_t i = 0; i < 2; i++) {
+                players[i].bbox = player_bounding_box(&players[i]);
+            }
+
+            // Rotate coins
+            for (int i=0; i<MAX_COINS; i++) {
+                coins[i].rotation.v[1] += frametime * 4.0f;
+            }
+
+            // Random coin spawn
+            if (global_state.remaining > 0 && global_state.spawned < MAX_COINS && (rand() % 100) > 96) {
+                for (int j=0; j<MAX_COINS; j++) {
+                    if (!coins[j].spawned) {
+                        global_state.spawned++;
+                        global_state.remaining--;
+                        // TODO Random position/rotation
+                        coins[j].rotation = (T3DVec3){{0, rand() % 4, 0}};
+                        coins[j].position = (T3DVec3){{
+                            (room.w * ((float)rand()/(float)RAND_MAX)) - room.w/2,
+                            0,
+                            (room.h * ((float)rand()/(float)RAND_MAX)) - room.h/2
+                        }};
+                        coins[j].bbox = coin_bounding_box(&coins[j]);
+                        coins[j].spawned = true;
+                        break;
+                    }
+                }
             }
             if (global_state.remaining == 0 && global_state.spawned == 0) {
                 global_state.game_state = RESULT_SCREEN;
                 global_state.players[0].withdrawn += global_state.players[0].collected - global_state.players[0].bet;
                 global_state.players[1].withdrawn += global_state.players[1].collected - global_state.players[1].bet;
+                free_game();
             }
             break;
         }
@@ -755,9 +944,6 @@ static void update() {
     //  Character model from Le tohu-bohu (or choose among multiple models ?)
     //  Adjust primary color
     //  Adjust size X/Y/Z ?
-
-    // TODO Handle player movements
-    player.rotation.v[1] = gtime * M_PI/4;
 */
 }
 
@@ -832,6 +1018,53 @@ static void render_3d() {
 
     if (global_state.game_state != IN_GAME) {
 	    draw_bg(bg_pattern, bg_gradient, gtime * 4.0f, RGBA32(0xff, 0xaa, 0x66, 0xff));
+    } else {
+        // Room
+        rspq_block_run(room.dpl);
+
+        // Coins
+        for (int i=0; i<MAX_COINS; i++) {
+            if (coins[i].spawned) {
+                t3d_mat4fp_from_srt_euler(coins[i].mat_fp, coins[i].scale.v, coins[i].rotation.v, coins[i].position.v);
+                rspq_block_run(coins[i].dpl);
+            }
+        }
+
+        // Players
+        for (int i=0; i<2; i++) {
+            if (players[i].speed > 0.0f) {
+                // TODO only set anim when switching state ?
+                t3d_anim_set_playing(&players[i].anim_walk, true);
+                t3d_anim_set_playing(&players[i].anim_idle, false);
+                t3d_anim_set_speed(&players[i].anim_walk, players[i].speed/3.0f + 0.15f);
+                t3d_anim_update(&players[i].anim_walk, frametime);
+            } else {
+                // TODO only set anim when switching state ?
+                t3d_anim_set_playing(&players[i].anim_idle, true);
+                t3d_anim_set_playing(&players[i].anim_walk, false);
+                t3d_anim_update(&players[i].anim_idle, frametime);
+            }
+            t3d_skeleton_update(&players[i].skel);
+            t3d_mat4fp_from_srt_euler(players[i].mat_fp, players[i].scale.v, players[i].rotation.v, players[i].position.v);
+            rspq_block_run(players[i].dpl);
+        }
+
+        // Billboards
+        for (int i=0; i<2; i++) {
+            // Display billboard
+            T3DVec3 billboardPos = (T3DVec3){{
+                players[i].position.v[0],
+                players[i].position.v[1] + BILLBOARD_YOFFSET,
+                players[i].position.v[2]
+            }};
+            T3DVec3 billboardScreenPos;
+            t3d_viewport_calc_viewspace_pos(&viewport, &billboardScreenPos, &billboardPos);
+            int x = floorf(billboardScreenPos.v[0]);
+            int y = floorf(billboardScreenPos.v[1]);
+            rdpq_sync_pipe(); // Hardware crashes otherwise
+            rdpq_sync_tile(); // Hardware crashes otherwise
+            rdpq_text_printf(&(rdpq_textparms_t){ .style_id = i }, FONT_BILLBOARD, x-5, y-16, "P%d", i+1);
+        }
     }
 /*
     if (player.speed > 0.0f) {
@@ -979,7 +1212,9 @@ int main(void)
     wav64_open(&sfx_blip, "rom:/blip.wav64");
     wav64_open(&sfx_denied, "rom:/denied.wav64");
 
+    room_model = t3d_model_load("rom:/room.t3dm");
     player_model = t3d_model_load("rom:/player.t3dm");
+    coin_model = t3d_model_load("rom:/coin.t3dm");
 
 	bg_pattern = sprite_load("rom:/pattern.i8.sprite");
 	bg_gradient = sprite_load("rom:/gradient.i8.sprite");
@@ -987,6 +1222,9 @@ int main(void)
     font_halo_dek = rdpq_font_load("rom:/HaloDek.font64");
     rdpq_text_register_font(FONT_HALODEK, font_halo_dek);
     rdpq_font_style(font_halo_dek, 0, &(rdpq_fontstyle_t){.color = RGBA32(0xFF, 0xFF, 0xFF, 0xFF) });
+
+    fontbill = rdpq_font_load("rom:/squarewave.font64");
+    rdpq_text_register_font(FONT_BILLBOARD, fontbill);
 	
 	debugf("Resources load OK\n");
 
@@ -1021,9 +1259,7 @@ int main(void)
 		joypad_poll();
 
 		// Game loop
-        if (!paused) {
-            update();
-        }
+        update();
 
 		// Render
 		rdpq_attach(display_get(), display_get_zbuf());

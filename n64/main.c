@@ -28,8 +28,8 @@
 typedef struct __attribute__((packed)) {
     uint32_t magic;
     uint32_t data;
-    uint32_t data2;
-    uint32_t data3;
+    uint32_t coins;
+    uint32_t data3; // TODO withdrawn ?
     // TODO More fields ?
 } payload_t;
 
@@ -128,6 +128,11 @@ typedef enum {
 typedef struct {
     int idx;
     slot_t slot;
+    uint32_t withdrawn;
+    uint32_t bet;
+    bool ready;
+    uint32_t collected;
+    bool saved;
 } selected_player_t;
 
 typedef struct {
@@ -137,6 +142,8 @@ typedef struct {
     int player;
     int cursor;
     selected_player_t players[2];
+    uint32_t remaining;
+    uint32_t spawned;
 } global_state_t;
 
 static global_state_t global_state;
@@ -299,10 +306,14 @@ static void play_menu_music() {
 
 // Game logic
 static void init_global_state() {
+    // TODO memset 0 ?
 	global_state.game_state = TITLE_SCREEN;
+    global_state.key_id = 0;
     global_state.player = 0;
     global_state.cursor = 0;
     memset(&global_state.players, 0, sizeof(global_state.players));
+    global_state.remaining = 0;
+    global_state.spawned = 0;
 }
 
 static void init_slots() {
@@ -384,25 +395,18 @@ static void update() {
 	t3d_viewport_set_projection(&viewport, T3D_DEG_TO_RAD(45.0f), 10.0f, 150.0f);
 	t3d_viewport_look_at(&viewport, &camPos, &camTarget, &(T3DVec3){{0,1,0}});
 
-    joypad_buttons_t pressed = joypad_get_buttons_pressed(JOYPAD_PORT_1);
-    joypad_buttons_t held = joypad_get_buttons_held(JOYPAD_PORT_1);
-    
-    /*if (pressed.d_right) {
-        global_state.game_state++;
-        if (global_state.game_state > RESULT_SCREEN) {
-            global_state.game_state = TITLE_SCREEN;
-        }
-    }
-    if (pressed.d_left) {
-        global_state.game_state--;
-        if (global_state.game_state > RESULT_SCREEN) {
-            global_state.game_state = RESULT_SCREEN;
-        }
-    }*/
+    joypad_buttons_t pressed[] = {
+        joypad_get_buttons_pressed(JOYPAD_PORT_1),
+        joypad_get_buttons_pressed(JOYPAD_PORT_2)
+    };
+    joypad_buttons_t held[] = {
+        joypad_get_buttons_held(JOYPAD_PORT_1),
+        joypad_get_buttons_held(JOYPAD_PORT_2)
+    };
 
 	switch (global_state.game_state) {
 		case TITLE_SCREEN: {
-            if (pressed.start) {
+            if (pressed[JOYPAD_PORT_1].start) {
                 global_state.game_state = PLAYER_1_KEYCHAIN;
                 wav64_play(&sfx_blip, SFX_CHANNEL);
             }
@@ -421,25 +425,31 @@ static void update() {
                     // TODO Should find an unused id (based on public metadata from save slots)
                     if (global_state.key_id == 0) {
                         global_state.game_state++;  // PLAYER_n_INIT_KEY
+                        wav64_play(&sfx_blip, SFX_CHANNEL);
                     } else {
-                        // TODO Try do decipher all slots? Only those marked with the key id ? ONLY IF KEY ID != 0
-                        for (int i=0; i<MAX_SLOTS; i++) {
-                            // TODO Ignore empty slots
-                            if (!slotIsEmpty(&save_slots[i]) && !payloadIsValid(&save_slots[i]) && save_slots[i].key_id == global_state.key_id) {
-                                // TODO Should make a copy of payload
-                                bool ok = decipher(save_slots[i].raw);
-                                // TODO Should handle payload magic comparison here instead of within decipher()
-                                // TODO Retry mechanism ?
+                        if (global_state.player > 0 && global_state.key_id == global_state.players[0].slot.key_id) {
+                            // TODO FAIL / ERROR MESSAGE
+                            wav64_play(&sfx_denied, SFX_CHANNEL);
+                        } else {
+                            // TODO Try do decipher all slots? Only those marked with the key id ? ONLY IF KEY ID != 0
+                            for (int i=0; i<MAX_SLOTS; i++) {
+                                // TODO Ignore empty slots
+                                if (!slotIsEmpty(&save_slots[i]) && !payloadIsValid(&save_slots[i]) && save_slots[i].key_id == global_state.key_id) {
+                                    // TODO Should make a copy of payload
+                                    bool ok = decipher(save_slots[i].raw);
+                                    // TODO Should handle payload magic comparison here instead of within decipher()
+                                    // TODO Retry mechanism ?
+                                }
                             }
+                            global_state.game_state += 2;   // PLAYER_n_SELECT
+                            wav64_play(&sfx_blip, SFX_CHANNEL);
                         }
-                        global_state.game_state += 2;   // PLAYER_n_SELECT
                     }
-                    wav64_play(&sfx_blip, SFX_CHANNEL);
                 }
             }
             // TODO Add a way to decipher slots in ares
-            if (pressed.start) {
-                if (held.b) {
+            if (pressed[global_state.player].start) {
+                if (held[global_state.player].b) {
                     global_state.key_id = 0;
                     global_state.game_state++;  // PLAYER_n_INIT_KEY
                 } else {
@@ -458,7 +468,7 @@ static void update() {
         }
         case PLAYER_1_INIT_KEY:
         case PLAYER_2_INIT_KEY: {
-            if (pressed.start) {
+            if (pressed[global_state.player].start) {
                 // Generate a random unique key id
                 do {
                     global_state.key_id = 1 + rand() % 0xff;
@@ -487,20 +497,20 @@ static void update() {
 		case PLAYER_1_SELECT:
         case PLAYER_2_SELECT: {
             // TODO Move selection cursor
-            if (pressed.d_up) {
+            if (pressed[global_state.player].d_up) {
                 global_state.cursor++;
                 if (global_state.cursor > MAX_SLOTS - 1) {
                     global_state.cursor = 0;
                 }
             }
-            if (pressed.d_down) {
+            if (pressed[global_state.player].d_down) {
                 global_state.cursor--;
                 if (global_state.cursor < 0) {
                     global_state.cursor = MAX_SLOTS - 1;
                 }
             }
             // Erase slot
-            if (pressed.a && held.z) {
+            if (pressed[global_state.player].a && held[global_state.player].z) {
                 int i = global_state.cursor;
                 if (!slotIsEmpty(&save_slots[i]) && payloadIsValid(&save_slots[i]) && save_slots[i].key_id == global_state.key_id) {
                     save_slots[i].key_id = 0;
@@ -510,7 +520,7 @@ static void update() {
                 sram_write(&save_slots, 0, sizeof(save_slots));
             }
             // TODO Erase key and all related slots
-            if (pressed.b && held.z) {
+            if (pressed[global_state.player].b && held[global_state.player].z) {
                 for (int i=0; i<MAX_SLOTS; i++) {
                     // TODO Ignore empty/ciphered slots
                     if (!slotIsEmpty(&save_slots[i]) && payloadIsValid(&save_slots[i]) && save_slots[i].key_id == global_state.key_id) {
@@ -542,12 +552,16 @@ static void update() {
                 }
             }
             // TODO On selection, copy existing slot into p1_active_slot (or initialize it empty)
-            if (pressed.start) {
+            if (pressed[global_state.player].start) {
                 int i = global_state.cursor;
                 // TODO Initialize an empty slot ?
                 if (slotIsEmpty(&save_slots[i])) {
                     save_slots[i].key_id = global_state.key_id;
                     save_slots[i].payload.magic = PAYLOAD_MAGIC;
+                    // TODO memset? TODO Function to initialize empty slot ?
+                    save_slots[i].payload.data = 0;
+                    save_slots[i].payload.coins = 10;   // 10 free coins when creating a slot --> need to forbid playing against a slot using the same key !!!
+                    save_slots[i].payload.data3 = 0;
                 }
                 // TODO Reject locked slots
                 if (!payloadIsValid(&save_slots[i])) {
@@ -569,15 +583,26 @@ static void update() {
             // TODO On validation, copy to save_slot
             // TODO On validation, cipher all open slots (deciphered or created)
             // TODO game_state = P1_REMOVE_KEYCHAIN
-            if (pressed.d_up) {
+
+            // TODO Edit cosmetics ?
+            if (pressed[global_state.player].d_right) {
                 global_state.players[global_state.player].slot.payload.data++;
             }
-            if (pressed.d_down) {
+            if (pressed[global_state.player].d_left) {
                 global_state.players[global_state.player].slot.payload.data--;
             }
 
+            // TODO Display coins and chose to withdraw coins TO BE SUBTRACTED IMMEDIATELY AND STORED IN SRAM
+            if (pressed[global_state.player].d_up && global_state.players[global_state.player].withdrawn < global_state.players[global_state.player].slot.payload.coins) {
+                global_state.players[global_state.player].withdrawn++;
+            }
+            if (pressed[global_state.player].d_down && global_state.players[global_state.player].withdrawn > 0) {
+                global_state.players[global_state.player].withdrawn--;
+            }
+
             // TODO Add a way to cipher slots in ares
-            if (pressed.start) {
+            if (pressed[global_state.player].start && global_state.players[global_state.player].withdrawn > 0) {
+                global_state.players[global_state.player].slot.payload.coins -= global_state.players[global_state.player].withdrawn;
                 memcpy(&save_slots[global_state.players[global_state.player].idx], &global_state.players[global_state.player].slot, sizeof(global_state.players[global_state.player].slot));
 
                 uint8_t tx[1] = { JOYBUS_COMMAND_ID_IDENTIFY };
@@ -626,7 +651,7 @@ static void update() {
                 wav64_play(&sfx_blip, SFX_CHANNEL);
             }
             // TODO Add a way to go on in ares
-            if (pressed.start) {
+            if (pressed[global_state.player].start) {
                 global_state.game_state++;  // PLAYER_2_KEYCHAIN or SETUP_SCREEN
                 global_state.player++;
                 wav64_play(&sfx_blip, SFX_CHANNEL);
@@ -634,35 +659,102 @@ static void update() {
             break;
         }
 		case SETUP_SCREEN: {
+            for (int i=0; i<2; i++) {
+                if (pressed[i].d_up && !global_state.players[i].ready && global_state.players[i].bet < global_state.players[i].withdrawn) {
+                    global_state.players[i].bet++;
+                }
+                if (pressed[i].d_down && !global_state.players[i].ready && global_state.players[i].bet > 0) {
+                    global_state.players[i].bet--;
+                }
+                if (pressed[i].start && global_state.players[i].bet > 0) {
+                    global_state.players[i].ready = true;
+                }
+            }
+            global_state.remaining = (global_state.players[0].bet + global_state.players[1].bet) / 5;
+            if (global_state.players[0].ready && global_state.players[1].ready) {
+                global_state.game_state = IN_GAME;
+                // TODO Add bonus coins depending on bet?
+                global_state.remaining += global_state.players[0].bet + global_state.players[1].bet;
+                global_state.players[0].ready = false;
+                global_state.players[1].ready = false;
+            }
             break;
         }
 		case IN_GAME: {
+            // TODO Player movements + coins spawn
+            for (int i=0; i<2; i++) {
+                if (pressed[i].a && global_state.spawned > 0) {
+                    global_state.players[i].collected++;
+                    global_state.spawned--;
+                }
+            }
+            // TODO Random spawn
+            // FIXME MAX_SPAWN 10 coins at once ?
+            if (global_state.remaining > 0 && global_state.spawned < 10 && (rand() % 100) > 96) {
+                global_state.spawned++;
+                global_state.remaining--;
+            }
+            if (global_state.remaining == 0 && global_state.spawned == 0) {
+                global_state.game_state = RESULT_SCREEN;
+                global_state.players[0].withdrawn += global_state.players[0].collected - global_state.players[0].bet;
+                global_state.players[1].withdrawn += global_state.players[1].collected - global_state.players[1].bet;
+            }
             break;
         }
 		case RESULT_SCREEN: {
             // FIXME Need to re-plug per-player keychains ??
+            // TODO Write to SRAM !
+            uint8_t tx[1] = { JOYBUS_COMMAND_ID_IDENTIFY };
+            uint8_t rx[3];
+            bool ok = send_joybus_command(1, 3, tx, rx);
+            if (ok) {
+                // Keychain ID is 0xdaba00 (third byte contains key id)
+                if (rx[0] == 0xda && rx[1] == 0xba) {
+                    uint8_t key_id = rx[2];
+                    
+                    // Identify player by key id
+                    for (int i=0; i<2; i++) {
+                        if (key_id == global_state.players[i].slot.key_id && !global_state.players[i].saved) {
+                            // TODO Cipher
+                            global_state.players[i].slot.payload.coins += global_state.players[i].withdrawn;
+                            memcpy(&save_slots[global_state.players[i].idx], &global_state.players[i].slot, sizeof(global_state.players[i].slot));
+                            bool ok = cipher(save_slots[global_state.players[i].idx].raw);
+                            // Write to SRAM
+                            sram_write(&save_slots, 0, sizeof(save_slots));
+                            wav64_play(&sfx_blip, SFX_CHANNEL);
+                            global_state.players[i].saved = true;
+                        }
+                    }
+                }
+            }
+            // TODO Both players press A to play another round ? back to setup screen ?
+            for (int i=0; i<2; i++) {
+                if (pressed[i].a && !global_state.players[0].saved && !global_state.players[1].saved) {
+                    global_state.players[i].ready = true;
+                }
+            }
+            if (global_state.players[0].ready && global_state.players[1].ready) {
+                global_state.game_state = SETUP_SCREEN;
+                for (int i=0; i<2; i++) {
+                    global_state.players[i].ready = false;
+                    global_state.players[i].bet = 0;
+                    global_state.players[i].collected = 0;
+                }
+            }
+            // TODO Then back to title screen ?
+            if (pressed[0].start && global_state.players[0].saved && global_state.players[1].saved) {
+                // TODO reinit all
+                init_global_state();
+            }
             break;
         }
     }
 
 /*
-    // TODO Handle joypad, send keychain commands, ...
-    // TODO Handle multiple screens: menu, character select, ingame, ...
-
-    // Character slots ?
-    //  Limited to 4 slots ?
-    //  From sram == locked until deciphered with its key
-    //  Create new character --> requires blank key ?
-    //  Erase character ? --> requires its key ?
-    //  Key only required when unlocking and when creating / saving / locking ?
-
     // Character creation / edition
     //  Character model from Le tohu-bohu (or choose among multiple models ?)
     //  Adjust primary color
     //  Adjust size X/Y/Z ?
-
-    // Gameplay
-    //  ???
 
     // TODO Handle player movements
     player.rotation.v[1] = gtime * M_PI/4;
@@ -719,7 +811,7 @@ static void draw_slot(int i, slot_t* slot) {
         rdpq_text_printf(&slotparms, FONT_BUILTIN_DEBUG_MONO, 20 + i*70, y+30, "0x%08lx", slot->payload.magic);
         if (payloadIsValid(slot)) {
             rdpq_text_printf(&slotparms, FONT_BUILTIN_DEBUG_MONO, 20 + i*70, y+40, "0x%08lx", slot->payload.data);
-            rdpq_text_printf(&slotparms, FONT_BUILTIN_DEBUG_MONO, 20 + i*70, y+50, "%ld", slot->payload.data2);
+            rdpq_text_printf(&slotparms, FONT_BUILTIN_DEBUG_MONO, 20 + i*70, y+50, "%ld", slot->payload.coins);
             rdpq_text_printf(&slotparms, FONT_BUILTIN_DEBUG_MONO, 20 + i*70, y+60, "%ld", slot->payload.data3);
         }
     }
@@ -802,7 +894,8 @@ static void render_2d() {
 		case PLAYER_1_EDIT:
         case PLAYER_2_EDIT: {
             rdpq_text_printf(&textparms, FONT_HALODEK, 0, 60, "P%d EDIT", global_state.player + 1);
-            rdpq_text_printf(&descparms, FONT_BUILTIN_DEBUG_MONO, 20, 120, "Selected: %d", global_state.players[global_state.player].idx);
+            rdpq_text_printf(&descparms, FONT_BUILTIN_DEBUG_MONO, 20, 90, "Selected: %d", global_state.players[global_state.player].idx);
+            rdpq_text_printf(&descparms, FONT_BUILTIN_DEBUG_MONO, 20, 100, "Withdraw: %ld/%ld", global_state.players[global_state.player].withdrawn, global_state.players[global_state.player].slot.payload.coins);
             // TODO Draw selected character + adjustable settings
             draw_slot(global_state.players[global_state.player].idx, &global_state.players[global_state.player].slot);
             break;
@@ -816,18 +909,36 @@ static void render_2d() {
 		case SETUP_SCREEN: {
             rdpq_text_printf(&textparms, FONT_HALODEK, 0, 60, "GAME SETTINGS");
             // TODO Display selected characters + coins bet
+            rdpq_text_printf(&descparms, FONT_BUILTIN_DEBUG_MONO, 20, 90, "Bet P1: %ld/%ld", global_state.players[0].bet, global_state.players[0].withdrawn);
+            rdpq_text_printf(&descparms, FONT_BUILTIN_DEBUG_MONO, 20, 100, "Bet P2: %ld/%ld", global_state.players[1].bet, global_state.players[1].withdrawn);
+            rdpq_text_printf(&descparms, FONT_BUILTIN_DEBUG_MONO, 20, 110, "Bonus: %ld", global_state.remaining);
             // TODO Draw selected characters + adjustable settings
             draw_slot(global_state.players[0].idx, &global_state.players[0].slot);
             draw_slot(global_state.players[1].idx, &global_state.players[1].slot);
             break;
         }
 		case IN_GAME: {
+            // TODO T3D scene (see Le tohu-bohu)
             rdpq_text_printf(&textparms, FONT_HALODEK, 0, 60, "IN GAME");
+            rdpq_text_printf(&descparms, FONT_BUILTIN_DEBUG_MONO, 20, 110, "Remaining: %ld", global_state.remaining);
+            rdpq_text_printf(&descparms, FONT_BUILTIN_DEBUG_MONO, 20, 120, "Spawned: %ld", global_state.spawned);
+            rdpq_text_printf(&descparms, FONT_BUILTIN_DEBUG_MONO, 20, 130, "P1: %ld", global_state.players[0].collected);
+            rdpq_text_printf(&descparms, FONT_BUILTIN_DEBUG_MONO, 20, 140, "P2: %ld", global_state.players[1].collected);
             break;
         }
 		case RESULT_SCREEN: {
             rdpq_text_printf(&textparms, FONT_HALODEK, 0, 60, "RESULTS");
+            rdpq_text_printf(&descparms, FONT_BUILTIN_DEBUG_MONO, 20, 110, (global_state.players[0].saved && global_state.players[1].saved) ? "Press START to go back to main menu" : "Plug your keychains in port 4");
+            if (!global_state.players[0].saved && !global_state.players[1].saved) {
+                rdpq_text_printf(&descparms, FONT_BUILTIN_DEBUG_MONO, 20, 120, "Or both players press A to bet again");
+            }
             // TODO Display coins won + new totals
+            int32_t gain[] = {
+                global_state.players[0].collected - global_state.players[0].bet,
+                global_state.players[1].collected - global_state.players[1].bet
+            };
+            rdpq_text_printf(&descparms, FONT_BUILTIN_DEBUG_MONO, 20, 130, "P1: %ld (gain: %ld) [collected %ld] Saved? %d", global_state.players[0].withdrawn, gain[0], global_state.players[0].collected, global_state.players[0].saved);
+            rdpq_text_printf(&descparms, FONT_BUILTIN_DEBUG_MONO, 20, 140, "P2: %ld (gain: %ld) [collected %ld] Saved? %d", global_state.players[1].withdrawn, gain[1], global_state.players[1].collected, global_state.players[1].saved);
             break;
         }
     }

@@ -54,6 +54,11 @@ filesystem/HaloDek.font64: assets/HaloDek.ttf
 	@echo "    [FONT] $@"
 	$(N64_MKFONT) $(MKFONT_FLAGS) --size 32 --outline 1 -o $(dir $@) "$<"
 
+filesystem/HaloDek24.font64: assets/HaloDek24.ttf
+	@mkdir -p $(dir $@)
+	@echo "    [FONT] $@"
+	$(N64_MKFONT) $(MKFONT_FLAGS) --size 24 --outline 1 -o $(dir $@) "$<"
+
 $(BUILD_DIR)/$(TARGET).dfs: $(assets_conv)
 
 $(BUILD_DIR)/$(TARGET).elf: $(src:%.c=$(BUILD_DIR)/%.o) $(src:%.S=$(BUILD_DIR)/%.o)
@@ -68,7 +73,7 @@ $(BUILD_DIR)/$(TARGET).n64:: $(TARGET).z64
 	mv $< $(BUILD_DIR)/$(TARGET).z64
 
 clean:
-	rm -rf $(BUILD_DIR) $(TARGET).z64
+	rm -rf $(BUILD_DIR) $(TARGET).z64 filesystem
 
 -include $(wildcard $(BUILD_DIR)/*.d)
 

@@ -28,7 +28,8 @@
 #define MUSIC_CHANNEL (4)
 #define SFX_CHANNEL (2)
 #define FONT_HALODEK (2)
-#define FONT_BILLBOARD (3)
+#define FONT_HALODEK_24 (3)
+#define FONT_BILLBOARD (4)
 
 #define SAVE_MAGIC (0xdaba0064)
 #define PAYLOAD_MAGIC (0x64daba00)
@@ -40,19 +41,16 @@
 
 typedef struct __attribute__((packed)) {
     uint32_t magic;
-    uint32_t data;
+    color_t color;
+    float scale;
     uint32_t coins;
-    uint32_t data3; // TODO withdrawn ?
-    // TODO More fields ?
 } payload_t;
+static_assert (sizeof(payload_t) == 16, "payload_t size is invalid");
 
 typedef struct __attribute__((packed)) {
     uint32_t magic;
     uint8_t key_id;
-    // TODO public fields ?
-    // TODO Key id ?
-    // TODO Cleartext payload CRC ?
-    union __attribute__((packed)) { // FIXME Union needed ? just cast to uint8_t* when (de-)ciphering ?
+    union __attribute__((packed)) {
         uint8_t raw[sizeof(payload_t)];
         payload_t payload;
     };
@@ -107,6 +105,24 @@ typedef struct {
     bool spawned;
 } coin_t;
 
+typedef struct {
+    sprite_t* boxcorner;
+    sprite_t* boxedge;
+    sprite_t* boxback;
+    surface_t boxedgesurface;
+    surface_t boxbacksurface;
+    int cornersize;
+} BoxSpriteDef;
+
+typedef struct {
+    float w;
+    float h;
+    float x;
+    float y;
+    BoxSpriteDef spr;
+} BoxDef;
+
+
 static T3DViewport viewport;
 static T3DVec3 camPos = {{ 0.0f, 160.0f, 200.0f }};
 static T3DVec3 camTarget = {{0, 0, 40.0f}};
@@ -123,15 +139,22 @@ static T3DModel* coin_model;
 
 static sprite_t* bg_pattern;
 static sprite_t* bg_gradient;
+static sprite_t* baochip;
 
 static xm64player_t music;
 static wav64_t sfx_blip;
 static wav64_t sfx_denied;
 
 static rdpq_font_t *font_halo_dek;
+static rdpq_font_t *font_halo_dek_24;
 static rdpq_font_t *fontbill;
 static rdpq_textparms_t textparms = { .align = ALIGN_CENTER, .width = 320, };
 static rdpq_textparms_t descparms = { .align = ALIGN_CENTER, .width = 280, .height = 120, .wrap = WRAP_WORD };
+
+static BoxSpriteDef sprdef_slot;
+static BoxDef bdef_slot;
+static BoxSpriteDef sprdef_selected;
+static BoxDef bdef_selected;
 
 
 static slot_t save_slots[MAX_SLOTS];
@@ -175,7 +198,6 @@ typedef struct {
 
 typedef struct {
 	game_state_t game_state;
-    // TODO selected players, positions, coins, ...
     uint8_t key_id;
     int player;
     int cursor;
@@ -186,14 +208,6 @@ typedef struct {
 
 static global_state_t global_state;
 
-
-static void printGameSave(slot_t* slot) {
-    /*printf("\n");
-    printf("0x%08lx\n", gamesave->magic);
-    printf("0x%08lx\n", gamesave->payload.magic);
-    printf("0x%08lx\n", gamesave->payload.data);
-    printf("\n");*/
-}
 
 static bool slotIsEmpty(slot_t* slot) {
     return slot->key_id == 0;
@@ -241,7 +255,6 @@ static bool send_joybus_command(
     // Copy recv_data from the output buffer
     memcpy(recv_data, &output[i - recv_len], recv_len);
 
-    // TODO Handle errors !!
     return (output[port+1] & 0xc0) == 0;
 }
 
@@ -250,14 +263,6 @@ static bool send_joybus_command(
 static bool cipher(uint8_t* data/* FIXME Length always 16 ? need to split chunks ?, size_t len*/) {
     // TODO Split in blocks
     // TODO Handle padding
-
-    // Mock
-    /*for (int i=0; i<16; i++) {
-        data[i] = data[i] ^ 0xff;
-    }
-    return true;*/
-
-    // Cipher --> TODO WITH KEY ASSIGNED TO SLOT ?! --> should cipher/save after each change to the character slot ? IN EDIT VIEW ONLY
     uint8_t tx[17];
     tx[0] = 0xba;
     memcpy(&tx[1], data, 16);
@@ -276,12 +281,6 @@ static bool cipher(uint8_t* data/* FIXME Length always 16 ? need to split chunks
 }
 
 static bool decipher(uint8_t* data/* FIXME Length always 16 ? need to split chunks ?, size_t len*/) {
-    // Mock
-    /*for (int i=0; i<16; i++) {
-        data[i] = data[i] ^ 0xff;
-    }
-    return true;*/
-
     // Decipher
     uint8_t tx[17];
     tx[0] = 0xab;
@@ -363,18 +362,16 @@ static void init_slots() {
         if (save_slots[i].magic == SAVE_MAGIC) {
             // Loaded successfully
             debugf("FOUND game save\n");
-            // Ciphered payload
-            printGameSave(&save_slots[i]);
         } else {
             // Initialize empty slot
             debugf("Initializing empty slot\n");
             memset(&save_slots[i], 0, sizeof(save_slots[i]));
             save_slots[i].magic = SAVE_MAGIC;
             save_slots[i].key_id = 0;
-            printGameSave(&save_slots[i]);
         }
     }
 }
+
 static c2AABB player_bounding_box(player_t* actor) {
     c2AABB bb;
     float w = actor->w;
@@ -390,6 +387,44 @@ static c2AABB coin_bounding_box(coin_t* actor) {
     bb.min = c2V(actor->position.v[0] - w/2.0f, actor->position.v[2] - h/2.0f);
     bb.max = c2V(actor->position.v[0] + w/2.0f, actor->position.v[2] + h/2.0f);
     return bb;
+}
+static void init_player(int i) {
+    players[i].w = 1.42f * PLAYER_SCALE * T3D_MODEL_SCALE;
+    players[i].h = players[i].w;    // Player is expected to be a square for collisions and pathfinding
+    players[i].max_y = 3.60f * PLAYER_SCALE * T3D_MODEL_SCALE;
+    players[i].scale = (T3DVec3){{
+        PLAYER_SCALE * global_state.players[i].slot.payload.scale,
+        PLAYER_SCALE,
+        PLAYER_SCALE * global_state.players[i].slot.payload.scale
+    }};
+    players[i].rotation = (T3DVec3){{0, ((i%2==0) ? -1 : 1) * ((i/2==0) ? 1 : 3) * M_PI/4, 0}};
+    players[i].position = (T3DVec3){{
+        (room.w/4) * (-1 + i*2),
+        0,
+        0
+    }};
+    players[i].direction = (T3DVec3){{0, 0, 0}};
+    players[i].bbox = player_bounding_box(&players[i]);
+    players[i].model = player_model;
+    players[i].mat_fp = malloc_uncached(sizeof(T3DMat4FP));
+    players[i].skel = t3d_skeleton_create(players[i].model);
+    players[i].anim_idle = t3d_anim_create(players[i].model, "Action_Base");
+    t3d_anim_attach(&players[i].anim_idle, &players[i].skel);
+    players[i].anim_walk = t3d_anim_create(players[i].model, "Action_Marche");
+    t3d_anim_attach(&players[i].anim_walk, &players[i].skel);
+    t3d_anim_set_playing(&players[i].anim_walk, false);
+    players[i].anim_win = t3d_anim_create(players[i].model, "Action_Win");
+    t3d_anim_attach(&players[i].anim_win, &players[i].skel);
+    players[i].anim_lose = t3d_anim_create(players[i].model, "Action_Lose");
+    t3d_anim_attach(&players[i].anim_lose, &players[i].skel);
+    players[i].color = global_state.players[i].slot.payload.color;
+    t3d_mat4fp_from_srt_euler(players[i].mat_fp, players[i].scale.v, players[i].rotation.v, players[i].position.v);
+    rspq_block_begin();
+        t3d_matrix_push(players[i].mat_fp);
+        t3d_model_draw_skinned(players[i].model, &players[i].skel);
+        t3d_matrix_pop(1);
+    players[i].dpl = rspq_block_end();
+    players[i].speed = 0.0f;
 }
 static void init_game() {
     // Init room
@@ -429,56 +464,24 @@ static void init_game() {
         coins[i].spawned = false;
     }
     
-
     // Init players
-    //T3DModel* player_model = t3d_model_load("rom:/player.t3dm");
     for (int i=0; i<2; i++) {
-        players[i].w = 1.42f * PLAYER_SCALE * T3D_MODEL_SCALE;
-        players[i].h = players[i].w;    // Player is expected to be a square for collisions and pathfinding
-        players[i].max_y = 3.60f * PLAYER_SCALE * T3D_MODEL_SCALE;
-        players[i].scale = (T3DVec3){{PLAYER_SCALE, PLAYER_SCALE, PLAYER_SCALE}};
-        players[i].rotation = (T3DVec3){{0, ((i%2==0) ? -1 : 1) * ((i/2==0) ? 1 : 3) * M_PI/4, 0}};
-        //float slot_w = (room.w-2*FURNITURE_KEEPOUT)/(FURNITURES_COLS-1);
-        //float slot_h = (room.h-2*FURNITURE_KEEPOUT)/(FURNITURES_ROWS-1);
-        //players[i].position = (T3DVec3){{
-        //    ((i%2==0) ? -1 : 1) * (room.w/2.0f - FURNITURE_KEEPOUT - slot_w/2.0f),
-        //    0,
-        //    ((i/2==0) ? -1 : 1) * (room.h/2.0f - FURNITURE_KEEPOUT - slot_h/2.0f)
-        //}};
-        players[i].position = (T3DVec3){{
-            (room.w/4) * (-1 + i*2),
-            0,
-            0   //room.h/2
-        }};
-        players[i].direction = (T3DVec3){{0, 0, 0}};
-        players[i].bbox = player_bounding_box(&players[i]);
-        players[i].model = player_model;
-        players[i].mat_fp = malloc_uncached(sizeof(T3DMat4FP));
-        players[i].skel = t3d_skeleton_create(players[i].model);
-        players[i].anim_idle = t3d_anim_create(players[i].model, "Action_Base");
-        t3d_anim_attach(&players[i].anim_idle, &players[i].skel);
-        players[i].anim_walk = t3d_anim_create(players[i].model, "Action_Marche");
-        t3d_anim_attach(&players[i].anim_walk, &players[i].skel);
-        t3d_anim_set_playing(&players[i].anim_walk, false);
-        players[i].anim_win = t3d_anim_create(players[i].model, "Action_Win");
-        t3d_anim_attach(&players[i].anim_win, &players[i].skel);
-        players[i].anim_lose = t3d_anim_create(players[i].model, "Action_Lose");
-        t3d_anim_attach(&players[i].anim_lose, &players[i].skel);
-        players[i].color = RGBA32(global_state.players[i].slot.payload.data % 256, 0, 0, 255);  // FIXME customized color
-        t3d_mat4fp_from_srt_euler(players[i].mat_fp, players[i].scale.v, players[i].rotation.v, players[i].position.v);
-        rspq_block_begin();
-            t3d_matrix_push(players[i].mat_fp);
-            rdpq_set_prim_color(players[i].color);
-            t3d_model_draw_skinned(players[i].model, &players[i].skel);
-            t3d_matrix_pop(1);
-        players[i].dpl = rspq_block_end();
-        players[i].speed = 0.0f;
+        init_player(i);
     }
 
     // Init fonts
     for (size_t i = 0; i < 2; i++) {
-        rdpq_font_style(fontbill, i, &(rdpq_fontstyle_t){ .color = RGBA32(global_state.players[i].slot.payload.data % 256, 0, 0, 255) });  // FIXME customized color
+        rdpq_font_style(fontbill, i, &(rdpq_fontstyle_t){ .color = global_state.players[i].slot.payload.color });
     }
+}
+static void free_player(int i) {
+    rspq_block_free(players[i].dpl);
+    t3d_skeleton_destroy(&players[i].skel);
+    t3d_anim_destroy(&players[i].anim_idle);
+    t3d_anim_destroy(&players[i].anim_walk);
+    t3d_anim_destroy(&players[i].anim_win);
+    t3d_anim_destroy(&players[i].anim_lose);
+    free_uncached(players[i].mat_fp);
 }
 static void free_game() {
     rspq_block_free(room.dpl);
@@ -488,21 +491,47 @@ static void free_game() {
         free_uncached(coins[i].mat_fp);
     }
     for (int i=0; i<2; i++) {
-        rspq_block_free(players[i].dpl);
-        t3d_skeleton_destroy(&players[i].skel);
-        t3d_anim_destroy(&players[i].anim_idle);
-        t3d_anim_destroy(&players[i].anim_walk);
-        t3d_anim_destroy(&players[i].anim_win);
-        t3d_anim_destroy(&players[i].anim_lose);
-        free_uncached(players[i].mat_fp);
+        free_player(i);
     }
 }
+
+typedef struct {
+    float h; // Angle (in degrees)
+    float s; // 0 - 1
+    float v; // 0 - 1
+} hsv_t;
+
+static color_t hsv2rgb(hsv_t hsv) {
+    float r, g, b;
+    color_t ret = {0, 0, 0, 255};
+    float h = hsv.h/360;
+    int i = h*6;
+    float f = h * 6 - i;
+    float p = hsv.v*(1 - hsv.s);
+    float q = hsv.v*(1 - f*hsv.s);
+    float t = hsv.v*(1 - (1 - f)*hsv.s);
+    
+    switch (i % 6)
+    {
+        case 0: r = hsv.v; g = t;     b = p;     break;
+        case 1: r = q;     g = hsv.v; b = p;     break;
+        case 2: r = p;     g = hsv.v; b = t;     break;
+        case 3: r = p;     g = q;     b = hsv.v; break;
+        case 4: r = t;     g = p;     b = hsv.v; break;
+        default:r = hsv.v; g = p;     b = q;     break;
+    }
+    
+    ret.r = r*255;
+    ret.g = g*255;
+    ret.b = b*255;
+    return ret;
+}
+
 static void setup() {
     init_global_state();
     init_slots();
 }
 static void update() {
-    // TODO During scene setup / state transition ?
 	t3d_viewport_set_projection(&viewport, T3D_DEG_TO_RAD(90.0f), 20.0f, 200.0f);
 	t3d_viewport_look_at(&viewport, &camPos, &camTarget, &(T3DVec3){{0,1,0}});
 
@@ -532,8 +561,7 @@ static void update() {
                 // Keychain ID is 0xdaba00 (third byte contains key id)
                 if (rx[0] == 0xda && rx[1] == 0xba) {
                     global_state.key_id = rx[2];
-                    // TODO If key is empty, need to initialize it --> ask for confirmation ? game_state = P1_INIT_KEY
-                    // TODO Should find an unused id (based on public metadata from save slots)
+                    // If key is empty, need to initialize it
                     if (global_state.key_id == 0) {
                         global_state.game_state++;  // PLAYER_n_INIT_KEY
                         wav64_play(&sfx_blip, SFX_CHANNEL);
@@ -542,9 +570,9 @@ static void update() {
                             // TODO FAIL / ERROR MESSAGE
                             wav64_play(&sfx_denied, SFX_CHANNEL);
                         } else {
-                            // TODO Try do decipher all slots? Only those marked with the key id ? ONLY IF KEY ID != 0
+                            // Try do decipher all slots with a corresponding key id
                             for (int i=0; i<MAX_SLOTS; i++) {
-                                // TODO Ignore empty slots
+                                // Ignore empty slots
                                 if (!slotIsEmpty(&save_slots[i]) && !payloadIsValid(&save_slots[i]) && save_slots[i].key_id == global_state.key_id) {
                                     // TODO Should make a copy of payload
                                     bool ok = decipher(save_slots[i].raw);
@@ -566,7 +594,7 @@ static void update() {
                 } else {
                     global_state.key_id = 1;
                     for (int i=0; i<MAX_SLOTS; i++) {
-                        // TODO Ignore empty slots
+                        // Ignore empty slots
                         if (!slotIsEmpty(&save_slots[i]) && !payloadIsValid(&save_slots[i]) && save_slots[i].key_id == global_state.key_id) {
                             decipher_mock(save_slots[i].raw);
                         }
@@ -584,7 +612,7 @@ static void update() {
                 do {
                     global_state.key_id = 1 + rand() % 0xff;
                 } while (!keyIsUnique(global_state.key_id));
-                // TODO Init new key
+                // Init new key
                 debugf("Generate new key\n");
                 uint8_t tx[2] = { 0xda, global_state.key_id };
                 uint8_t rx[1];
@@ -607,14 +635,14 @@ static void update() {
         }
 		case PLAYER_1_SELECT:
         case PLAYER_2_SELECT: {
-            // TODO Move selection cursor
-            if (pressed[global_state.player].d_up) {
+            // Move selection cursor
+            if (pressed[global_state.player].d_right) {
                 global_state.cursor++;
                 if (global_state.cursor > MAX_SLOTS - 1) {
                     global_state.cursor = 0;
                 }
             }
-            if (pressed[global_state.player].d_down) {
+            if (pressed[global_state.player].d_left) {
                 global_state.cursor--;
                 if (global_state.cursor < 0) {
                     global_state.cursor = MAX_SLOTS - 1;
@@ -630,10 +658,10 @@ static void update() {
                 // Write to SRAM
                 sram_write(&save_slots, 0, sizeof(save_slots));
             }
-            // TODO Erase key and all related slots
+            // Erase key and all related slots
             if (pressed[global_state.player].b && held[global_state.player].z) {
                 for (int i=0; i<MAX_SLOTS; i++) {
-                    // TODO Ignore empty/ciphered slots
+                    // Ignore empty/ciphered slots
                     if (!slotIsEmpty(&save_slots[i]) && payloadIsValid(&save_slots[i]) && save_slots[i].key_id == global_state.key_id) {
                         save_slots[i].key_id = 0;
                         save_slots[i].payload.magic = PAYLOAD_MAGIC;
@@ -657,53 +685,77 @@ static void update() {
                     }
                 } else {
                     // TODO Add a way to move on in ares
-
                     global_state.game_state--;  // PLAYER_n_INIT_KEY
                     // TODO SFX ?? wav64_play(&sfx_blip, SFX_CHANNEL);
                 }
             }
-            // TODO On selection, copy existing slot into p1_active_slot (or initialize it empty)
+            // On selection, copy existing slot into p1_active_slot (or initialize it empty)
             if (pressed[global_state.player].start) {
                 int i = global_state.cursor;
-                // TODO Initialize an empty slot ?
+                // Initialize an empty slot ?
                 if (slotIsEmpty(&save_slots[i])) {
                     save_slots[i].key_id = global_state.key_id;
                     save_slots[i].payload.magic = PAYLOAD_MAGIC;
                     // TODO memset? TODO Function to initialize empty slot ?
-                    save_slots[i].payload.data = 0;
+                    save_slots[i].payload.color = RGBA32(0, 0, 0, 0);
+                    save_slots[i].payload.scale = 1.0f;
                     save_slots[i].payload.coins = 10;   // 10 free coins when creating a slot --> need to forbid playing against a slot using the same key !!!
-                    save_slots[i].payload.data3 = 0;
                 }
-                // TODO Reject locked slots
+                // Reject locked slots
                 if (!payloadIsValid(&save_slots[i])) {
                     wav64_play(&sfx_denied, SFX_CHANNEL);
                 } else {
-                    // TODO Copy to active player slot
+                    // Copy to active player slot
                     global_state.players[global_state.player].idx = global_state.cursor;
                     memcpy(&global_state.players[global_state.player].slot, &save_slots[i], sizeof(save_slots[i]));
                     global_state.cursor = 0;
                     global_state.game_state++;  // PLAYER_n_EDIT;
                     wav64_play(&sfx_blip, SFX_CHANNEL);
+                    init_player(global_state.player);
+                    // Player position
+                    players[global_state.player].rotation = (T3DVec3){{0, global_state.player == 0 ? (M_PI/8) : -(M_PI/8), 0}};
+                    players[global_state.player].position = (T3DVec3){{global_state.player == 0 ? 20 : -20, 120, 150}};
                 }
             }
             break;
         }
 		case PLAYER_1_EDIT:
         case PLAYER_2_EDIT: {
-            // TODO Adjust payload in p1_active_slot
-            // TODO On validation, copy to save_slot
-            // TODO On validation, cipher all open slots (deciphered or created)
-            // TODO game_state = P1_REMOVE_KEYCHAIN
+	        t3d_viewport_look_at(&viewport, &camPos, &(T3DVec3){{0,160,0}}, &(T3DVec3){{0,1,0}});
 
-            // TODO Edit cosmetics ?
-            if (pressed[global_state.player].d_right) {
-                global_state.players[global_state.player].slot.payload.data++;
-            }
-            if (pressed[global_state.player].d_left) {
-                global_state.players[global_state.player].slot.payload.data--;
+            // Edit player color with Z + joystick (HSV to RGB)
+            if (held[global_state.player].z) {
+                joypad_inputs_t joypad = joypad_get_inputs(global_state.player);
+                if (joypad.stick_x != 0.0f || joypad.stick_y != 0.0f) {
+                    float angle = fm_atan2f((float)joypad.stick_y, (float)joypad.stick_x);
+                    angle *= 180.0f/M_PI;
+                    if (angle < 0.0f) {
+                        angle += 360;
+                    }
+                    T3DVec3 newDir = {0};
+                    newDir.v[0] = (float)joypad.stick_x * 0.01f;
+                    newDir.v[2] = (float)joypad.stick_y * 0.01f;
+                    float length = sqrtf(t3d_vec3_len2(&newDir));
+                    hsv_t hsv = {angle, length, length};
+                    color_t rgb = hsv2rgb(hsv);
+                    global_state.players[global_state.player].slot.payload.color = rgb;
+                    players[global_state.player].color = rgb;
+                }
             }
 
-            // TODO Display coins and chose to withdraw coins TO BE SUBTRACTED IMMEDIATELY AND STORED IN SRAM
+            // Edit player scale with D-Pad Left / Right
+            if (pressed[global_state.player].d_right && global_state.players[global_state.player].slot.payload.scale < 1.5f) {
+                global_state.players[global_state.player].slot.payload.scale += 0.1f;
+                players[global_state.player].scale.v[0] = PLAYER_SCALE * global_state.players[global_state.player].slot.payload.scale;
+                players[global_state.player].scale.v[2] = PLAYER_SCALE * global_state.players[global_state.player].slot.payload.scale;
+            }
+            if (pressed[global_state.player].d_left && global_state.players[global_state.player].slot.payload.scale > 0.5f) {
+                global_state.players[global_state.player].slot.payload.scale -= 0.1f;
+                players[global_state.player].scale.v[0] = PLAYER_SCALE * global_state.players[global_state.player].slot.payload.scale;
+                players[global_state.player].scale.v[2] = PLAYER_SCALE * global_state.players[global_state.player].slot.payload.scale;
+            }
+
+            // Chose to withdraw coins TO BE SUBTRACTED IMMEDIATELY AND STORED IN SRAM
             if (pressed[global_state.player].d_up && global_state.players[global_state.player].withdrawn < global_state.players[global_state.player].slot.payload.coins) {
                 global_state.players[global_state.player].withdrawn++;
             }
@@ -711,7 +763,6 @@ static void update() {
                 global_state.players[global_state.player].withdrawn--;
             }
 
-            // TODO Add a way to cipher slots in ares
             if (pressed[global_state.player].start && global_state.players[global_state.player].withdrawn > 0) {
                 global_state.players[global_state.player].slot.payload.coins -= global_state.players[global_state.player].withdrawn;
                 memcpy(&save_slots[global_state.players[global_state.player].idx], &global_state.players[global_state.player].slot, sizeof(global_state.players[global_state.player].slot));
@@ -723,21 +774,17 @@ static void update() {
                     // Keychain ID is 0xdaba00 (third byte contains key id)
                     if (rx[0] == 0xda && rx[1] == 0xba) {
                         uint8_t key_id = rx[2]; // FIXME should match global_state.key_id
-                        // TODO Should find an unused id (based on public metadata from save slots)
-                        // TODO Try do decipher all slots? Only those marked with the key id ? ONLY IF KEY ID != 0
+                        // Cipher all slots matching the key id
                         for (int i=0; i<MAX_SLOTS; i++) {
-                            // TODO Ignore empty/ciphered slots
+                            // Ignore empty/ciphered slots
                             if (!slotIsEmpty(&save_slots[i]) && payloadIsValid(&save_slots[i]) && save_slots[i].key_id == global_state.key_id) {
-                                // TODO Should make a copy of payload
                                 bool ok = cipher(save_slots[i].raw);
-                                // TODO Should handle payload magic comparison here instead of within decipher()
-                                // TODO Retry mechanism ?
                             }
                         }
                     } else {
-                        // TODO Add a way to decipher slots in ares
+                        // TODO Add a way to cipher slots in ares
                         for (int i=0; i<MAX_SLOTS; i++) {
-                            // TODO Ignore empty/ciphered slots
+                            // Ignore empty/ciphered slots
                             if (!slotIsEmpty(&save_slots[i]) && payloadIsValid(&save_slots[i]) && save_slots[i].key_id == global_state.key_id) {
                                 cipher_mock(save_slots[i].raw);
                             }
@@ -748,11 +795,16 @@ static void update() {
                 sram_write(&save_slots, 0, sizeof(save_slots));
                 global_state.game_state++;  // PLAYER_n_DONE;
                 wav64_play(&sfx_blip, SFX_CHANNEL);
+                // Player position
+                players[global_state.player].rotation = (T3DVec3){{0, 0, 0}};
+                players[global_state.player].position = (T3DVec3){{0, 130, 165}};
             }
             break;
         }
         case PLAYER_1_DONE:
         case PLAYER_2_DONE: {
+	        t3d_viewport_look_at(&viewport, &camPos, &(T3DVec3){{0,160,0}}, &(T3DVec3){{0,1,0}});
+
             uint8_t tx[1] = { JOYBUS_COMMAND_ID_IDENTIFY };
             uint8_t rx[3];
             bool ok = send_joybus_command(1, 3, tx, rx);
@@ -763,6 +815,7 @@ static void update() {
             }
             // TODO Add a way to go on in ares
             if (pressed[global_state.player].start) {
+                free_player(global_state.player);
                 global_state.game_state++;  // PLAYER_2_KEYCHAIN or SETUP_SCREEN
                 global_state.player++;
                 wav64_play(&sfx_blip, SFX_CHANNEL);
@@ -781,10 +834,10 @@ static void update() {
                     global_state.players[i].ready = true;
                 }
             }
+            // Add bonus coins depending on bet
             global_state.remaining = (global_state.players[0].bet + global_state.players[1].bet) / 5;
             if (global_state.players[0].ready && global_state.players[1].ready) {
                 global_state.game_state = IN_GAME;
-                // TODO Add bonus coins depending on bet?
                 global_state.remaining += global_state.players[0].bet + global_state.players[1].bet;
                 global_state.players[0].ready = false;
                 global_state.players[1].ready = false;
@@ -793,7 +846,6 @@ static void update() {
             break;
         }
 		case IN_GAME: {
-            // TODO Player movements + coins spawn
             for (int i=0; i<2; i++) {
                 joypad_inputs_t joypad = joypad_get_inputs(i);
                 T3DVec3 newDir = {0};
@@ -833,6 +885,7 @@ static void update() {
                             coins[j].spawned = false;
                             global_state.players[i].collected++;
                             global_state.spawned--;
+                            wav64_play(&sfx_blip, SFX_CHANNEL);
                         }
                     }
                 }
@@ -869,7 +922,6 @@ static void update() {
                     if (!coins[j].spawned) {
                         global_state.spawned++;
                         global_state.remaining--;
-                        // TODO Random position/rotation
                         coins[j].rotation = (T3DVec3){{0, rand() % 4, 0}};
                         coins[j].position = (T3DVec3){{
                             (room.w * ((float)rand()/(float)RAND_MAX)) - room.w/2,
@@ -891,8 +943,6 @@ static void update() {
             break;
         }
 		case RESULT_SCREEN: {
-            // FIXME Need to re-plug per-player keychains ??
-            // TODO Write to SRAM !
             uint8_t tx[1] = { JOYBUS_COMMAND_ID_IDENTIFY };
             uint8_t rx[3];
             bool ok = send_joybus_command(1, 3, tx, rx);
@@ -904,7 +954,7 @@ static void update() {
                     // Identify player by key id
                     for (int i=0; i<2; i++) {
                         if (key_id == global_state.players[i].slot.key_id && !global_state.players[i].saved) {
-                            // TODO Cipher
+                            // Recover withdrawn coins
                             global_state.players[i].slot.payload.coins += global_state.players[i].withdrawn;
                             memcpy(&save_slots[global_state.players[i].idx], &global_state.players[i].slot, sizeof(global_state.players[i].slot));
                             bool ok = cipher(save_slots[global_state.players[i].idx].raw);
@@ -916,9 +966,9 @@ static void update() {
                     }
                 }
             }
-            // TODO Both players press A to play another round ? back to setup screen ?
+            // Both players press A to play another round
             for (int i=0; i<2; i++) {
-                if (pressed[i].a && !global_state.players[0].saved && !global_state.players[1].saved) {
+                if (pressed[i].a && !global_state.players[0].saved && !global_state.players[1].saved && global_state.players[0].withdrawn > 0 && global_state.players[1].withdrawn > 0) {
                     global_state.players[i].ready = true;
                 }
             }
@@ -930,21 +980,13 @@ static void update() {
                     global_state.players[i].collected = 0;
                 }
             }
-            // TODO Then back to title screen ?
+            // Then back to title screen
             if (pressed[0].start && global_state.players[0].saved && global_state.players[1].saved) {
-                // TODO reinit all
                 init_global_state();
             }
             break;
         }
     }
-
-/*
-    // Character creation / edition
-    //  Character model from Le tohu-bohu (or choose among multiple models ?)
-    //  Adjust primary color
-    //  Adjust size X/Y/Z ?
-*/
 }
 
 
@@ -985,10 +1027,80 @@ static void draw_bg(sprite_t* pattern, sprite_t* gradient, float offset, color_t
   rdpq_mode_pop();
 }
 
-static void draw_slot(int i, slot_t* slot) {
+static void drawbox(BoxDef* bd, color_t col) {
+    int w = bd->w;
+    int h = bd->h;
+    int w2, h2;
+    if (w < bd->spr.cornersize*2)
+        w = bd->spr.cornersize*2;
+    if (h < bd->spr.cornersize*2)
+        h = bd->spr.cornersize*2;
+    w2 = w/2;
+    h2 = h/2;
+
+    // Initialize the drawing mode
+    rdpq_set_mode_standard();
+    rdpq_set_prim_color(col);
+    rdpq_mode_blender(RDPQ_BLENDER_MULTIPLY);
+
+    // Background
+    if (bd->spr.boxback != NULL)
+    {
+        int cornersizepad = bd->spr.cornersize - 6;
+        rdpq_mode_combiner(RDPQ_COMBINER1((TEX0,0,PRIM,0), (TEX0,0,PRIM,0)));
+        rdpq_tex_upload(TILE0, &bd->spr.boxbacksurface, &((rdpq_texparms_t){.s={.repeats=REPEAT_INFINITE},.t={.repeats=REPEAT_INFINITE}}));
+        rdpq_texture_rectangle(TILE0, bd->x-w2+cornersizepad, bd->y-h2+cornersizepad, bd->x+w2-cornersizepad, bd->y+h2-cornersizepad, 0, 0);
+    }
+
+    // Corners
+    rdpq_mode_combiner(RDPQ_COMBINER1((TEX0,0,PRIM,0), (TEX0,0,PRIM,0)));
+    rdpq_sprite_blit(bd->spr.boxcorner, bd->x-w2, bd->y-h2, NULL);
+    rdpq_sprite_blit(bd->spr.boxcorner, bd->x+w2-bd->spr.cornersize, bd->y-h2, &((rdpq_blitparms_t){.flip_x=true}));
+    rdpq_sprite_blit(bd->spr.boxcorner, bd->x-w2, bd->y+h2-bd->spr.cornersize, &((rdpq_blitparms_t){.flip_y=true}));
+    rdpq_sprite_blit(bd->spr.boxcorner, bd->x+w2-bd->spr.cornersize, bd->y+h2-bd->spr.cornersize, &((rdpq_blitparms_t){.flip_x=true, .flip_y=true}));
+
+    // Edges
+    if (w > bd->spr.cornersize*2)
+    {
+        rdpq_tex_upload_sub(TILE0, &bd->spr.boxedgesurface, NULL, bd->spr.cornersize, 0, bd->spr.cornersize*2, bd->spr.cornersize);
+        rdpq_texture_rectangle(TILE0, bd->x-w2+bd->spr.cornersize, bd->y-h2, bd->x+w2-bd->spr.cornersize, bd->y-h2+bd->spr.cornersize, 0, 0);
+        rdpq_tex_upload_sub(TILE0, &bd->spr.boxedgesurface, NULL, 0, bd->spr.cornersize, bd->spr.cornersize, bd->spr.cornersize*2);
+        rdpq_set_tile_size(TILE0, 0, 0, bd->spr.cornersize, bd->spr.cornersize);
+        rdpq_texture_rectangle(TILE0, bd->x-w2+bd->spr.cornersize, bd->y+h2-bd->spr.cornersize, bd->x+w2-bd->spr.cornersize, bd->y+h2, 0, 0);
+    }
+    if (h > bd->spr.cornersize*2)
+    {
+        rdpq_tex_upload_sub(TILE0, &bd->spr.boxedgesurface, NULL, 0, 0, bd->spr.cornersize, bd->spr.cornersize);
+        rdpq_texture_rectangle(TILE0, bd->x-w2, bd->y-h2+bd->spr.cornersize, bd->x-w2+bd->spr.cornersize, bd->y+h2-bd->spr.cornersize, 0, 0);
+        rdpq_tex_upload_sub(TILE0, &bd->spr.boxedgesurface, NULL, bd->spr.cornersize, bd->spr.cornersize, bd->spr.cornersize*2, bd->spr.cornersize*2);
+        rdpq_set_tile_size(TILE0, 0, 0, bd->spr.cornersize, bd->spr.cornersize);
+        rdpq_texture_rectangle(TILE0, bd->x+w2-bd->spr.cornersize, bd->y-h2+bd->spr.cornersize, bd->x+w2, bd->y+h2-bd->spr.cornersize, 0, 0);
+    }
+}
+
+static void draw_slot(int i, slot_t* slot, bool highlighted) {
     int y = 140;
+
+    bdef_slot.x = 55 + i*70;
+    bdef_slot.y = y + 30;
+    bdef_slot.w = 65;
+    bdef_slot.h = 100;
+    color_t c = slotIsEmpty(slot)
+        ? RGBA32(200, 255, 200, 255)
+        : (payloadIsValid(slot)
+            ? slot->payload.color
+            : RGBA32(200, 200, 200, 255));
+    drawbox(&bdef_slot, c);
+    if (highlighted) {
+        bdef_selected.x = bdef_slot.x;
+        bdef_selected.y = bdef_slot.y;
+        bdef_selected.w = bdef_slot.w;
+        bdef_selected.h = bdef_slot.h;
+        drawbox(&bdef_selected, (color_t){128, 255, 128, 255});
+    }
+    rdpq_set_prim_color((color_t){255, 255, 255, 255});
+
     static rdpq_textparms_t slotparms = { .align = ALIGN_CENTER, .width = 70, };
-    rdpq_text_printf(&slotparms, FONT_BUILTIN_DEBUG_MONO, 20 + i*70, y, "Slot #%d", i+1);
     rdpq_text_printf(&slotparms, FONT_BUILTIN_DEBUG_MONO, 20 + i*70, y+10, "Key #%d", slot->key_id);
     if (slotIsEmpty(slot)) {
         rdpq_text_printf(&slotparms, FONT_BUILTIN_DEBUG_MONO, 20 + i*70, y+20, "EMPTY");
@@ -996,9 +1108,9 @@ static void draw_slot(int i, slot_t* slot) {
         rdpq_text_printf(&slotparms, FONT_BUILTIN_DEBUG_MONO, 20 + i*70, y+20, "%s", payloadIsValid(slot) ? "Unlocked" : "Locked");
         rdpq_text_printf(&slotparms, FONT_BUILTIN_DEBUG_MONO, 20 + i*70, y+30, "0x%08lx", slot->payload.magic);
         if (payloadIsValid(slot)) {
-            rdpq_text_printf(&slotparms, FONT_BUILTIN_DEBUG_MONO, 20 + i*70, y+40, "0x%08lx", slot->payload.data);
+            rdpq_text_printf(&slotparms, FONT_BUILTIN_DEBUG_MONO, 20 + i*70, y+40, "%02x %02x %02x", slot->payload.color.r, slot->payload.color.g, slot->payload.color.b);
+            rdpq_text_printf(&slotparms, FONT_BUILTIN_DEBUG_MONO, 20 + i*70, y+60, "%f", slot->payload.scale);
             rdpq_text_printf(&slotparms, FONT_BUILTIN_DEBUG_MONO, 20 + i*70, y+50, "%ld", slot->payload.coins);
-            rdpq_text_printf(&slotparms, FONT_BUILTIN_DEBUG_MONO, 20 + i*70, y+60, "%ld", slot->payload.data3);
         }
     }
 }
@@ -1017,70 +1129,76 @@ static void render_3d() {
 	t3d_light_set_count(1);
 
     if (global_state.game_state != IN_GAME) {
-	    draw_bg(bg_pattern, bg_gradient, gtime * 4.0f, RGBA32(0xff, 0xaa, 0x66, 0xff));
-    } else {
-        // Room
-        rspq_block_run(room.dpl);
-
-        // Coins
-        for (int i=0; i<MAX_COINS; i++) {
-            if (coins[i].spawned) {
-                t3d_mat4fp_from_srt_euler(coins[i].mat_fp, coins[i].scale.v, coins[i].rotation.v, coins[i].position.v);
-                rspq_block_run(coins[i].dpl);
-            }
-        }
-
-        // Players
-        for (int i=0; i<2; i++) {
-            if (players[i].speed > 0.0f) {
-                // TODO only set anim when switching state ?
-                t3d_anim_set_playing(&players[i].anim_walk, true);
-                t3d_anim_set_playing(&players[i].anim_idle, false);
-                t3d_anim_set_speed(&players[i].anim_walk, players[i].speed/3.0f + 0.15f);
-                t3d_anim_update(&players[i].anim_walk, frametime);
-            } else {
-                // TODO only set anim when switching state ?
-                t3d_anim_set_playing(&players[i].anim_idle, true);
-                t3d_anim_set_playing(&players[i].anim_walk, false);
-                t3d_anim_update(&players[i].anim_idle, frametime);
-            }
-            t3d_skeleton_update(&players[i].skel);
-            t3d_mat4fp_from_srt_euler(players[i].mat_fp, players[i].scale.v, players[i].rotation.v, players[i].position.v);
-            rspq_block_run(players[i].dpl);
-        }
-
-        // Billboards
-        for (int i=0; i<2; i++) {
-            // Display billboard
-            T3DVec3 billboardPos = (T3DVec3){{
-                players[i].position.v[0],
-                players[i].position.v[1] + BILLBOARD_YOFFSET,
-                players[i].position.v[2]
-            }};
-            T3DVec3 billboardScreenPos;
-            t3d_viewport_calc_viewspace_pos(&viewport, &billboardScreenPos, &billboardPos);
-            int x = floorf(billboardScreenPos.v[0]);
-            int y = floorf(billboardScreenPos.v[1]);
-            rdpq_sync_pipe(); // Hardware crashes otherwise
-            rdpq_sync_tile(); // Hardware crashes otherwise
-            rdpq_text_printf(&(rdpq_textparms_t){ .style_id = i }, FONT_BILLBOARD, x-5, y-16, "P%d", i+1);
-        }
+	    draw_bg(bg_pattern, bg_gradient, gtime * 4.0f, RGBA32(0xbb, 0xff, 0xbb, 0xff));
     }
-/*
-    if (player.speed > 0.0f) {
-        t3d_anim_set_playing(&player.anim_walk, true);
-        t3d_anim_set_playing(&player.anim_idle, false);
-        t3d_anim_set_speed(&player.anim_walk, player.speed/3.0f + 0.15f);
-        t3d_anim_update(&player.anim_walk, frametime);
-    } else {
-        t3d_anim_set_playing(&player.anim_idle, true);
-        t3d_anim_set_playing(&player.anim_walk, false);
-        t3d_anim_update(&player.anim_idle, frametime);
+    
+	switch (global_state.game_state) {
+		case PLAYER_1_EDIT:
+        case PLAYER_2_EDIT:
+		case PLAYER_1_DONE:
+        case PLAYER_2_DONE: {
+            t3d_anim_set_playing(&players[global_state.player].anim_idle, true);
+            t3d_anim_set_playing(&players[global_state.player].anim_walk, false);
+            t3d_anim_update(&players[global_state.player].anim_idle, frametime);
+            t3d_skeleton_update(&players[global_state.player].skel);
+            t3d_mat4fp_from_srt_euler(players[global_state.player].mat_fp, players[global_state.player].scale.v, players[global_state.player].rotation.v, players[global_state.player].position.v);
+            rdpq_set_prim_color(players[global_state.player].color);
+            rspq_block_run(players[global_state.player].dpl);
+            break;
+        }
+		case IN_GAME: {
+            // Room
+            rspq_block_run(room.dpl);
+
+            // Coins
+            for (int i=0; i<MAX_COINS; i++) {
+                if (coins[i].spawned) {
+                    t3d_mat4fp_from_srt_euler(coins[i].mat_fp, coins[i].scale.v, coins[i].rotation.v, coins[i].position.v);
+                    rspq_block_run(coins[i].dpl);
+                }
+            }
+
+            // Players
+            for (int i=0; i<2; i++) {
+                if (players[i].speed > 0.0f) {
+                    // TODO only set anim when switching state ?
+                    t3d_anim_set_playing(&players[i].anim_walk, true);
+                    t3d_anim_set_playing(&players[i].anim_idle, false);
+                    t3d_anim_set_speed(&players[i].anim_walk, players[i].speed/3.0f + 0.15f);
+                    t3d_anim_update(&players[i].anim_walk, frametime);
+                } else {
+                    // TODO only set anim when switching state ?
+                    t3d_anim_set_playing(&players[i].anim_idle, true);
+                    t3d_anim_set_playing(&players[i].anim_walk, false);
+                    t3d_anim_update(&players[i].anim_idle, frametime);
+                }
+                t3d_skeleton_update(&players[i].skel);
+                t3d_mat4fp_from_srt_euler(players[i].mat_fp, players[i].scale.v, players[i].rotation.v, players[i].position.v);
+                rdpq_set_prim_color(players[i].color);
+                rspq_block_run(players[i].dpl);
+            }
+
+            // Billboards
+            for (int i=0; i<2; i++) {
+                // Display billboard
+                T3DVec3 billboardPos = (T3DVec3){{
+                    players[i].position.v[0],
+                    players[i].position.v[1] + BILLBOARD_YOFFSET,
+                    players[i].position.v[2]
+                }};
+                T3DVec3 billboardScreenPos;
+                t3d_viewport_calc_viewspace_pos(&viewport, &billboardScreenPos, &billboardPos);
+                int x = floorf(billboardScreenPos.v[0]);
+                int y = floorf(billboardScreenPos.v[1]);
+                rdpq_sync_pipe(); // Hardware crashes otherwise
+                rdpq_sync_tile(); // Hardware crashes otherwise
+                rdpq_text_printf(&(rdpq_textparms_t){ .style_id = i }, FONT_BILLBOARD, x-5, y-16, "P%d", i+1);
+            }
+            break;
+        }
+        default:
+            break;
     }
-    t3d_skeleton_update(&player.skel);
-    t3d_mat4fp_from_srt_euler(player.mat_fp, player.scale.v, player.rotation.v, player.position.v);
-    rspq_block_run(player.dpl);
-*/
 }
 
 
@@ -1093,66 +1211,67 @@ static void render_2d() {
             rdpq_text_printf(&textparms, FONT_HALODEK, 0, 60, "KEYCHAIN");
             rdpq_text_printf(&textparms, FONT_HALODEK, 0, 100, "DEMO");
             rdpq_text_printf(&descparms, FONT_BUILTIN_DEBUG_MONO, 20, 140, "Press START");
+            rdpq_text_printf(&descparms, FONT_BUILTIN_DEBUG_MONO, 20, 210, "Powered by            !");
+            rdpq_set_mode_standard();
+            rdpq_mode_filter(FILTER_BILINEAR);
+            rdpq_mode_alphacompare(1);
+            rdpq_sprite_blit(baochip, 170, 185, &(rdpq_blitparms_t){
+                .scale_x = 1, .scale_y = 1,
+            });
             break;
         }
 		case PLAYER_1_KEYCHAIN:
         case PLAYER_2_KEYCHAIN: {
-            rdpq_text_printf(&textparms, FONT_HALODEK, 0, 60, "P%d INSERT KEYCHAIN", global_state.player + 1);
-            rdpq_text_printf(&descparms, FONT_BUILTIN_DEBUG_MONO, 20, 110, "Plug your keychain in port 4");
-            // TODO Display all slots (ciphered, empty)
+            rdpq_text_printf(&textparms, FONT_HALODEK_24, 0, 40, "PLAYER %d", global_state.player + 1);
+            rdpq_text_printf(&descparms, FONT_BUILTIN_DEBUG_MONO, 20, 70, "Plug your keychain in port 4");
             for (int i=0; i<MAX_SLOTS; i++) {
-                draw_slot(i, &save_slots[i]);
+                draw_slot(i, &save_slots[i], false);
             }
             break;
         }
 		case PLAYER_1_INIT_KEY:
         case PLAYER_2_INIT_KEY: {
-            rdpq_text_printf(&textparms, FONT_HALODEK, 0, 60, "P%d INIT KEY", global_state.player + 1);
-            rdpq_text_printf(&descparms, FONT_BUILTIN_DEBUG_MONO, 20, 110, "Confirm?");
+            rdpq_text_printf(&textparms, FONT_HALODEK_24, 0, 40, "PLAYER %d", global_state.player + 1);
+            rdpq_text_printf(&descparms, FONT_BUILTIN_DEBUG_MONO, 20, 70, "Press START to initialize the keychain");
             break;
         }
 		case PLAYER_1_SELECT:
         case PLAYER_2_SELECT: {
-            rdpq_text_printf(&textparms, FONT_HALODEK, 0, 60, "P%d SELECT", global_state.player + 1);
-            rdpq_text_printf(&descparms, FONT_BUILTIN_DEBUG_MONO, 20, 90, "Select your character");
-            rdpq_text_printf(&descparms, FONT_BUILTIN_DEBUG_MONO, 20, 100, "Cursor: %d", global_state.cursor);
-            rdpq_text_printf(&descparms, FONT_BUILTIN_DEBUG_MONO, 20, 110, "Key ID: %d", global_state.key_id);
-            // TODO Display all slots (ciphered, deciphered, empty)
+            rdpq_text_printf(&textparms, FONT_HALODEK_24, 0, 40, "PLAYER %d", global_state.player + 1);
+            rdpq_text_printf(&descparms, FONT_BUILTIN_DEBUG_MONO, 20, 70, "Select your character");
+            rdpq_text_printf(&descparms, FONT_BUILTIN_DEBUG_MONO, 20, 225, "Key ID: %d", global_state.key_id);
             for (int i=0; i<MAX_SLOTS; i++) {
-                draw_slot(i, &save_slots[i]);
-                // TODO Draw selection cursor
+                draw_slot(i, &save_slots[i], i == global_state.cursor);
             }
             break;
         }
 		case PLAYER_1_EDIT:
         case PLAYER_2_EDIT: {
-            rdpq_text_printf(&textparms, FONT_HALODEK, 0, 60, "P%d EDIT", global_state.player + 1);
-            rdpq_text_printf(&descparms, FONT_BUILTIN_DEBUG_MONO, 20, 90, "Selected: %d", global_state.players[global_state.player].idx);
-            rdpq_text_printf(&descparms, FONT_BUILTIN_DEBUG_MONO, 20, 100, "Withdraw: %ld/%ld", global_state.players[global_state.player].withdrawn, global_state.players[global_state.player].slot.payload.coins);
-            // TODO Draw selected character + adjustable settings
-            draw_slot(global_state.players[global_state.player].idx, &global_state.players[global_state.player].slot);
+            rdpq_text_printf(&textparms, FONT_HALODEK_24, 0, 40, "PLAYER %d", global_state.player + 1);
+            rdpq_text_printf(&descparms, FONT_BUILTIN_DEBUG_MONO, 20, 70, "Customize your character and withdraw coins");
+            rdpq_text_printf(&descparms, FONT_BUILTIN_DEBUG_MONO, 20, 80, "Withdraw: %ld/%ld", global_state.players[global_state.player].withdrawn, global_state.players[global_state.player].slot.payload.coins);
+            draw_slot(global_state.player * 3, &global_state.players[global_state.player].slot, false);
             break;
         }
 		case PLAYER_1_DONE:
         case PLAYER_2_DONE: {
-            rdpq_text_printf(&textparms, FONT_HALODEK, 0, 60, "P%d DONE", global_state.player + 1);
-            rdpq_text_printf(&descparms, FONT_BUILTIN_DEBUG_MONO, 20, 110, "Unplug keychain from port 4");
+            rdpq_text_printf(&textparms, FONT_HALODEK_24, 0, 40, "PLAYER %d", global_state.player + 1);
+            rdpq_text_printf(&descparms, FONT_BUILTIN_DEBUG_MONO, 20, 70, "Unplug your keychain from port 4");
             break;
         }
 		case SETUP_SCREEN: {
-            rdpq_text_printf(&textparms, FONT_HALODEK, 0, 60, "GAME SETTINGS");
+            rdpq_text_printf(&textparms, FONT_HALODEK_24, 0, 40, "GAME SETTINGS");
+            rdpq_text_printf(&descparms, FONT_BUILTIN_DEBUG_MONO, 20, 70, "Place your bets");
             // TODO Display selected characters + coins bet
             rdpq_text_printf(&descparms, FONT_BUILTIN_DEBUG_MONO, 20, 90, "Bet P1: %ld/%ld", global_state.players[0].bet, global_state.players[0].withdrawn);
             rdpq_text_printf(&descparms, FONT_BUILTIN_DEBUG_MONO, 20, 100, "Bet P2: %ld/%ld", global_state.players[1].bet, global_state.players[1].withdrawn);
             rdpq_text_printf(&descparms, FONT_BUILTIN_DEBUG_MONO, 20, 110, "Bonus: %ld", global_state.remaining);
-            // TODO Draw selected characters + adjustable settings
-            draw_slot(global_state.players[0].idx, &global_state.players[0].slot);
-            draw_slot(global_state.players[1].idx, &global_state.players[1].slot);
+            draw_slot(0, &global_state.players[0].slot, global_state.players[0].ready);
+            draw_slot(3, &global_state.players[1].slot, global_state.players[1].ready);
             break;
         }
 		case IN_GAME: {
-            // TODO T3D scene (see Le tohu-bohu)
-            rdpq_text_printf(&textparms, FONT_HALODEK, 0, 60, "IN GAME");
+            // TODO HUD ?
             rdpq_text_printf(&descparms, FONT_BUILTIN_DEBUG_MONO, 20, 110, "Remaining: %ld", global_state.remaining);
             rdpq_text_printf(&descparms, FONT_BUILTIN_DEBUG_MONO, 20, 120, "Spawned: %ld", global_state.spawned);
             rdpq_text_printf(&descparms, FONT_BUILTIN_DEBUG_MONO, 20, 130, "P1: %ld", global_state.players[0].collected);
@@ -1160,10 +1279,10 @@ static void render_2d() {
             break;
         }
 		case RESULT_SCREEN: {
-            rdpq_text_printf(&textparms, FONT_HALODEK, 0, 60, "RESULTS");
-            rdpq_text_printf(&descparms, FONT_BUILTIN_DEBUG_MONO, 20, 110, (global_state.players[0].saved && global_state.players[1].saved) ? "Press START to go back to main menu" : "Plug your keychains in port 4");
-            if (!global_state.players[0].saved && !global_state.players[1].saved) {
-                rdpq_text_printf(&descparms, FONT_BUILTIN_DEBUG_MONO, 20, 120, "Or both players press A to bet again");
+            rdpq_text_printf(&textparms, FONT_HALODEK_24, 0, 40, "RESULTS");
+            rdpq_text_printf(&descparms, FONT_BUILTIN_DEBUG_MONO, 20, 70, (global_state.players[0].saved && global_state.players[1].saved) ? "Press START to go back to main menu" : "Plug your keychains in port 4");
+            if (!global_state.players[0].saved && !global_state.players[1].saved && global_state.players[0].withdrawn > 0 && global_state.players[1].withdrawn > 0) {
+                rdpq_text_printf(&descparms, FONT_BUILTIN_DEBUG_MONO, 20, 80, "Or both players press A to bet again");
             }
             // TODO Display coins won + new totals
             int32_t gain[] = {
@@ -1201,12 +1320,10 @@ int main(void)
     srand(seed);
     register_VI_handler((void(*)(void))rand);
 
-    if (sys_reset_type() == RESET_COLD) {
+    //if (sys_reset_type() == RESET_COLD) {
         // Skippable libdragon logo
         libdragon_logo();
-
-        // TODO Powered by Dabao ?
-    }
+    //}
 
 	// Load assets
     wav64_open(&sfx_blip, "rom:/blip.wav64");
@@ -1218,13 +1335,34 @@ int main(void)
 
 	bg_pattern = sprite_load("rom:/pattern.i8.sprite");
 	bg_gradient = sprite_load("rom:/gradient.i8.sprite");
+	baochip = sprite_load("rom:/baochip.sprite");
 
     font_halo_dek = rdpq_font_load("rom:/HaloDek.font64");
     rdpq_text_register_font(FONT_HALODEK, font_halo_dek);
     rdpq_font_style(font_halo_dek, 0, &(rdpq_fontstyle_t){.color = RGBA32(0xFF, 0xFF, 0xFF, 0xFF) });
 
+    font_halo_dek_24 = rdpq_font_load("rom:/HaloDek24.font64");
+    rdpq_text_register_font(FONT_HALODEK_24, font_halo_dek_24);
+    rdpq_font_style(font_halo_dek_24, 0, &(rdpq_fontstyle_t){.color = RGBA32(0xFF, 0xFF, 0xFF, 0xFF) });
+
     fontbill = rdpq_font_load("rom:/squarewave.font64");
     rdpq_text_register_font(FONT_BILLBOARD, fontbill);
+
+    sprdef_slot.boxcorner = sprite_load("rom:/Box2_Corner.rgba32.sprite");
+    sprdef_slot.boxedge = sprite_load("rom:/Box2_Edge.rgba32.sprite");
+    sprdef_slot.boxback = sprite_load("rom:/Box_Back.rgba32.sprite");
+    sprdef_slot.boxedgesurface = sprite_get_pixels(sprdef_slot.boxedge);
+    sprdef_slot.boxbacksurface = sprite_get_pixels(sprdef_slot.boxback);
+    sprdef_slot.cornersize = 8;
+
+    sprdef_selected.boxcorner = sprite_load("rom:/Box_Corner.rgba32.sprite");
+    sprdef_selected.boxedge = sprite_load("rom:/Box_Edge.rgba32.sprite");
+    sprdef_selected.boxback = NULL;
+    sprdef_selected.boxedgesurface = sprite_get_pixels(sprdef_selected.boxedge);
+    sprdef_selected.cornersize = 8;
+
+    bdef_slot.spr = sprdef_slot;
+    bdef_selected.spr = sprdef_selected;
 	
 	debugf("Resources load OK\n");
 

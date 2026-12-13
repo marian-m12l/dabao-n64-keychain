@@ -2,6 +2,8 @@
 
 TODO
 
+Credits to [Armstrong Subero](https://github.com/ArmstrongSubero) for the [Dabao SDK](https://github.com/ArmstrongSubero/dabao-sdk).
+
 # Wiring
 
 The N64 controller data pin is expected to be wired to PB2.

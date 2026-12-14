@@ -18,6 +18,8 @@
 #include "cute_c2.h"
 #pragma GCC diagnostic pop
 
+#define DEBUG_SHORTCUTS (0)
+
 #define T3D_MODEL_SCALE (64)
 #define PLAYER_SCALE (0.2f)
 #define ROOM_SCALE (1.25f)
@@ -140,6 +142,9 @@ static T3DModel* coin_model;
 static sprite_t* bg_pattern;
 static sprite_t* bg_gradient;
 static sprite_t* baochip;
+static sprite_t* coin_spr;
+static sprite_t* lock_spr;
+static sprite_t* arrows_spr;
 
 static xm64player_t music;
 static wav64_t sfx_blip;
@@ -586,7 +591,8 @@ static void update() {
                     }
                 }
             }
-            // TODO Add a way to decipher slots in ares
+#if DEBUG_SHORTCUTS
+            // Add a way to decipher slots in ares
             if (pressed[global_state.player].start) {
                 if (held[global_state.player].b) {
                     global_state.key_id = 0;
@@ -603,6 +609,7 @@ static void update() {
                 }
                 wav64_play(&sfx_blip, SFX_CHANNEL);
             }
+#endif
             break;
         }
         case PLAYER_1_INIT_KEY:
@@ -625,11 +632,14 @@ static void update() {
                         global_state.game_state++;  // PLAYER_n_SELECT;
                         wav64_play(&sfx_blip, SFX_CHANNEL);
                     }
-                } else {
-                    // TODO Add a way to move on in ares
+                }
+#if DEBUG_SHORTCUTS
+                else {
+                    // Add a way to move on in ares
                     global_state.game_state++;  // PLAYER_n_SELECT;
                     wav64_play(&sfx_blip, SFX_CHANNEL);
                 }
+#endif
             }
             break;
         }
@@ -683,11 +693,14 @@ static void update() {
                         global_state.game_state--;  // PLAYER_n_INIT_KEY
                         // TODO SFX ?? wav64_play(&sfx_blip, SFX_CHANNEL);
                     }
-                } else {
-                    // TODO Add a way to move on in ares
+                }
+#if DEBUG_SHORTCUTS
+                else {
+                    // Add a way to move on in ares
                     global_state.game_state--;  // PLAYER_n_INIT_KEY
                     // TODO SFX ?? wav64_play(&sfx_blip, SFX_CHANNEL);
                 }
+#endif
             }
             // On selection, copy existing slot into p1_active_slot (or initialize it empty)
             if (pressed[global_state.player].start) {
@@ -697,7 +710,8 @@ static void update() {
                     save_slots[i].key_id = global_state.key_id;
                     save_slots[i].payload.magic = PAYLOAD_MAGIC;
                     // TODO memset? TODO Function to initialize empty slot ?
-                    save_slots[i].payload.color = RGBA32(0, 0, 0, 0);
+                    hsv_t hsv = {rand() % 360, 1.0f, 1.0f};
+                    save_slots[i].payload.color = hsv2rgb(hsv);
                     save_slots[i].payload.scale = 1.0f;
                     save_slots[i].payload.coins = 10;   // 10 free coins when creating a slot --> need to forbid playing against a slot using the same key !!!
                 }
@@ -781,8 +795,10 @@ static void update() {
                                 bool ok = cipher(save_slots[i].raw);
                             }
                         }
-                    } else {
-                        // TODO Add a way to cipher slots in ares
+                    }
+#if DEBUG_SHORTCUTS
+                    else {
+                        // Add a way to cipher slots in ares
                         for (int i=0; i<MAX_SLOTS; i++) {
                             // Ignore empty/ciphered slots
                             if (!slotIsEmpty(&save_slots[i]) && payloadIsValid(&save_slots[i]) && save_slots[i].key_id == global_state.key_id) {
@@ -790,6 +806,7 @@ static void update() {
                             }
                         }
                     }
+#endif
                 }
                 // Write to SRAM
                 sram_write(&save_slots, 0, sizeof(save_slots));
@@ -813,13 +830,15 @@ static void update() {
                 global_state.player++;
                 wav64_play(&sfx_blip, SFX_CHANNEL);
             }
-            // TODO Add a way to go on in ares
+#if DEBUG_SHORTCUTS
+            // Add a way to go on in ares
             if (pressed[global_state.player].start) {
                 free_player(global_state.player);
                 global_state.game_state++;  // PLAYER_2_KEYCHAIN or SETUP_SCREEN
                 global_state.player++;
                 wav64_play(&sfx_blip, SFX_CHANNEL);
             }
+#endif
             break;
         }
 		case SETUP_SCREEN: {
@@ -971,6 +990,19 @@ static void update() {
                 if (pressed[i].a && !global_state.players[0].saved && !global_state.players[1].saved && global_state.players[0].withdrawn > 0 && global_state.players[1].withdrawn > 0) {
                     global_state.players[i].ready = true;
                 }
+#if DEBUG_SHORTCUTS
+                // Add a way to go on in ares
+                if (pressed[i].start && !global_state.players[i].saved) {
+                    // Recover withdrawn coins
+                    global_state.players[i].slot.payload.coins += global_state.players[i].withdrawn;
+                    memcpy(&save_slots[global_state.players[i].idx], &global_state.players[i].slot, sizeof(global_state.players[i].slot));
+                    bool ok = cipher_mock(save_slots[global_state.players[i].idx].raw);
+                    // Write to SRAM
+                    sram_write(&save_slots, 0, sizeof(save_slots));
+                    wav64_play(&sfx_blip, SFX_CHANNEL);
+                    global_state.players[i].saved = true;
+                }
+#endif
             }
             if (global_state.players[0].ready && global_state.players[1].ready) {
                 global_state.game_state = SETUP_SCREEN;
@@ -1100,17 +1132,28 @@ static void draw_slot(int i, slot_t* slot, bool highlighted) {
     }
     rdpq_set_prim_color((color_t){255, 255, 255, 255});
 
-    static rdpq_textparms_t slotparms = { .align = ALIGN_CENTER, .width = 70, };
-    rdpq_text_printf(&slotparms, FONT_BUILTIN_DEBUG_MONO, 20 + i*70, y+10, "Key #%d", slot->key_id);
+    static rdpq_textparms_t slotparms = { .align = ALIGN_LEFT, .width = 70, };
     if (slotIsEmpty(slot)) {
-        rdpq_text_printf(&slotparms, FONT_BUILTIN_DEBUG_MONO, 20 + i*70, y+20, "EMPTY");
+        rdpq_text_printf(&slotparms, FONT_BUILTIN_DEBUG_MONO, 39 + i*70, y+40, "EMPTY");
     } else {
-        rdpq_text_printf(&slotparms, FONT_BUILTIN_DEBUG_MONO, 20 + i*70, y+20, "%s", payloadIsValid(slot) ? "Unlocked" : "Locked");
-        rdpq_text_printf(&slotparms, FONT_BUILTIN_DEBUG_MONO, 20 + i*70, y+30, "0x%08lx", slot->payload.magic);
         if (payloadIsValid(slot)) {
-            rdpq_text_printf(&slotparms, FONT_BUILTIN_DEBUG_MONO, 20 + i*70, y+40, "%02x %02x %02x", slot->payload.color.r, slot->payload.color.g, slot->payload.color.b);
-            rdpq_text_printf(&slotparms, FONT_BUILTIN_DEBUG_MONO, 20 + i*70, y+60, "%f", slot->payload.scale);
-            rdpq_text_printf(&slotparms, FONT_BUILTIN_DEBUG_MONO, 20 + i*70, y+50, "%ld", slot->payload.coins);
+            rdpq_text_printf(&slotparms, FONT_BUILTIN_DEBUG_MONO, 60 + i*70, y+35, "%ld", slot->payload.coins);
+            rdpq_set_mode_standard();
+            rdpq_mode_filter(FILTER_BILINEAR);
+            rdpq_mode_alphacompare(1);
+            rdpq_sprite_blit(coin_spr, 30 + i*70, y + 20, &(rdpq_blitparms_t){
+                .scale_x = .5f, .scale_y = .5f,
+            });
+            rdpq_sprite_blit(arrows_spr, 30 + i*70, y + 50, &(rdpq_blitparms_t){
+                .scale_x = slot->payload.scale * .55f, .scale_y = .55f,
+            });
+        } else {
+            rdpq_set_mode_standard();
+            rdpq_mode_filter(FILTER_BILINEAR);
+            rdpq_mode_alphacompare(1);
+            rdpq_sprite_blit(lock_spr, 32 + i*70, y, &(rdpq_blitparms_t){
+                .scale_x = .9f, .scale_y = .9f,
+            });
         }
     }
 }
@@ -1262,20 +1305,21 @@ static void render_2d() {
 		case SETUP_SCREEN: {
             rdpq_text_printf(&textparms, FONT_HALODEK_24, 0, 40, "GAME SETTINGS");
             rdpq_text_printf(&descparms, FONT_BUILTIN_DEBUG_MONO, 20, 70, "Place your bets");
-            // TODO Display selected characters + coins bet
-            rdpq_text_printf(&descparms, FONT_BUILTIN_DEBUG_MONO, 20, 90, "Bet P1: %ld/%ld", global_state.players[0].bet, global_state.players[0].withdrawn);
-            rdpq_text_printf(&descparms, FONT_BUILTIN_DEBUG_MONO, 20, 100, "Bet P2: %ld/%ld", global_state.players[1].bet, global_state.players[1].withdrawn);
-            rdpq_text_printf(&descparms, FONT_BUILTIN_DEBUG_MONO, 20, 110, "Bonus: %ld", global_state.remaining);
+            rdpq_text_printf(&(rdpq_textparms_t){ .align = ALIGN_LEFT, .width = 40 }, FONT_BUILTIN_DEBUG_MONO, 90, 140, "Bet P1");
+            rdpq_text_printf(&(rdpq_textparms_t){ .align = ALIGN_CENTER, .width = 40 }, FONT_BUILTIN_DEBUG_MONO, 140, 140, "Bonus");
+            rdpq_text_printf(&(rdpq_textparms_t){ .align = ALIGN_RIGHT, .width = 40 }, FONT_BUILTIN_DEBUG_MONO, 190, 140, "Bet P2");
+            rdpq_text_printf(&(rdpq_textparms_t){ .align = ALIGN_LEFT, .width = 40 }, FONT_BUILTIN_DEBUG_MONO, 90, 150, "%ld/%ld", global_state.players[0].bet, global_state.players[0].withdrawn);
+            rdpq_text_printf(&(rdpq_textparms_t){ .align = ALIGN_CENTER, .width = 40 }, FONT_BUILTIN_DEBUG_MONO, 140, 150, "%ld", global_state.remaining);
+            rdpq_text_printf(&(rdpq_textparms_t){ .align = ALIGN_RIGHT, .width = 40 }, FONT_BUILTIN_DEBUG_MONO, 190, 150, "%ld/%ld", global_state.players[1].bet, global_state.players[1].withdrawn);
+            rdpq_text_printf(&(rdpq_textparms_t){ .align = ALIGN_CENTER, .width = 40 }, FONT_BUILTIN_DEBUG_MONO, 140, 180, "Total");
+            rdpq_text_printf(&(rdpq_textparms_t){ .align = ALIGN_CENTER, .width = 40 }, FONT_BUILTIN_DEBUG_MONO, 140, 190, "%ld", global_state.remaining + global_state.players[0].bet + global_state.players[1].bet);
             draw_slot(0, &global_state.players[0].slot, global_state.players[0].ready);
             draw_slot(3, &global_state.players[1].slot, global_state.players[1].ready);
             break;
         }
 		case IN_GAME: {
-            // TODO HUD ?
-            rdpq_text_printf(&descparms, FONT_BUILTIN_DEBUG_MONO, 20, 110, "Remaining: %ld", global_state.remaining);
-            rdpq_text_printf(&descparms, FONT_BUILTIN_DEBUG_MONO, 20, 120, "Spawned: %ld", global_state.spawned);
-            rdpq_text_printf(&descparms, FONT_BUILTIN_DEBUG_MONO, 20, 130, "P1: %ld", global_state.players[0].collected);
-            rdpq_text_printf(&descparms, FONT_BUILTIN_DEBUG_MONO, 20, 140, "P2: %ld", global_state.players[1].collected);
+            rdpq_text_printf(&(rdpq_textparms_t){ .align = ALIGN_LEFT, .width = 40 }, FONT_BUILTIN_DEBUG_MONO, 10, 10, "P1: %ld", global_state.players[0].collected);
+            rdpq_text_printf(&(rdpq_textparms_t){ .align = ALIGN_RIGHT, .width = 40 }, FONT_BUILTIN_DEBUG_MONO, 270, 10, "P2: %ld", global_state.players[1].collected);
             break;
         }
 		case RESULT_SCREEN: {
@@ -1284,13 +1328,28 @@ static void render_2d() {
             if (!global_state.players[0].saved && !global_state.players[1].saved && global_state.players[0].withdrawn > 0 && global_state.players[1].withdrawn > 0) {
                 rdpq_text_printf(&descparms, FONT_BUILTIN_DEBUG_MONO, 20, 80, "Or both players press A to bet again");
             }
-            // TODO Display coins won + new totals
             int32_t gain[] = {
                 global_state.players[0].collected - global_state.players[0].bet,
                 global_state.players[1].collected - global_state.players[1].bet
             };
-            rdpq_text_printf(&descparms, FONT_BUILTIN_DEBUG_MONO, 20, 130, "P1: %ld (gain: %ld) [collected %ld] Saved? %d", global_state.players[0].withdrawn, gain[0], global_state.players[0].collected, global_state.players[0].saved);
-            rdpq_text_printf(&descparms, FONT_BUILTIN_DEBUG_MONO, 20, 140, "P2: %ld (gain: %ld) [collected %ld] Saved? %d", global_state.players[1].withdrawn, gain[1], global_state.players[1].collected, global_state.players[1].saved);
+            rdpq_text_printf(&(rdpq_textparms_t){ .align = ALIGN_LEFT, .width = 40 }, FONT_BUILTIN_DEBUG_MONO, 90, 140, "Gain");
+            rdpq_text_printf(&(rdpq_textparms_t){ .align = ALIGN_RIGHT, .width = 40 }, FONT_BUILTIN_DEBUG_MONO, 190, 140, "Gain");
+            rdpq_text_printf(&(rdpq_textparms_t){ .align = ALIGN_LEFT, .width = 40 }, FONT_BUILTIN_DEBUG_MONO, 90, 150, "%s%ld", (gain[0] > 0 ? "+" : ""), gain[0]);
+            rdpq_text_printf(&(rdpq_textparms_t){ .align = ALIGN_RIGHT, .width = 40 }, FONT_BUILTIN_DEBUG_MONO, 190, 150, "%s%ld", (gain[1] > 0 ? "+" : ""), gain[1]);
+            rdpq_text_printf(&(rdpq_textparms_t){ .align = ALIGN_LEFT, .width = 60 }, FONT_BUILTIN_DEBUG_MONO, 90, 170, "Withdrawn");
+            rdpq_text_printf(&(rdpq_textparms_t){ .align = ALIGN_RIGHT, .width = 60 }, FONT_BUILTIN_DEBUG_MONO, 170, 170, "Withdrawn");
+            rdpq_text_printf(&(rdpq_textparms_t){ .align = ALIGN_LEFT, .width = 40 }, FONT_BUILTIN_DEBUG_MONO, 90, 180, "%ld", global_state.players[0].withdrawn);
+            rdpq_text_printf(&(rdpq_textparms_t){ .align = ALIGN_RIGHT, .width = 40 }, FONT_BUILTIN_DEBUG_MONO, 190, 180, "%ld", global_state.players[1].withdrawn);
+            if (global_state.players[0].saved) {
+                draw_slot(0, &save_slots[global_state.players[0].idx], true);
+            } else {
+                draw_slot(0, &global_state.players[0].slot, global_state.players[0].ready);
+            }
+            if (global_state.players[1].saved) {
+                draw_slot(3, &save_slots[global_state.players[1].idx], true);
+            } else {
+                draw_slot(3, &global_state.players[1].slot, global_state.players[1].ready);
+            }
             break;
         }
     }
@@ -1336,6 +1395,9 @@ int main(void)
 	bg_pattern = sprite_load("rom:/pattern.i8.sprite");
 	bg_gradient = sprite_load("rom:/gradient.i8.sprite");
 	baochip = sprite_load("rom:/baochip.sprite");
+	coin_spr = sprite_load("rom:/coin.sprite");
+	lock_spr = sprite_load("rom:/lock.sprite");
+	arrows_spr = sprite_load("rom:/arrows.sprite");
 
     font_halo_dek = rdpq_font_load("rom:/HaloDek.font64");
     rdpq_text_register_font(FONT_HALODEK, font_halo_dek);

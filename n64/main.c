@@ -623,23 +623,9 @@ static void update() {
                 debugf("Generate new key\n");
                 uint8_t tx[2] = { 0xda, global_state.key_id };
                 uint8_t rx[1];
-                bool ok = send_joybus_command(2, 1, tx, rx);
-                if (ok) {
-                    debugf("rx: 0x%02X\n", rx[0]);
-                    if (rx[0] != 0x00) {
-                        debugf("Failed to generate key\n");
-                    } else {
-                        global_state.game_state++;  // PLAYER_n_SELECT;
-                        wav64_play(&sfx_blip, SFX_CHANNEL);
-                    }
-                }
-#if DEBUG_SHORTCUTS
-                else {
-                    // Add a way to move on in ares
-                    global_state.game_state++;  // PLAYER_n_SELECT;
-                    wav64_play(&sfx_blip, SFX_CHANNEL);
-                }
-#endif
+                send_joybus_command(2, 1, tx, rx);
+                global_state.game_state++;  // PLAYER_n_SELECT;
+                wav64_play(&sfx_blip, SFX_CHANNEL);
             }
             break;
         }
@@ -684,23 +670,9 @@ static void update() {
                 global_state.key_id = 0;
                 uint8_t tx[1] = { 0xad };
                 uint8_t rx[1];
-                bool ok = send_joybus_command(1, 1, tx, rx);
-                if (ok) {
-                    debugf("rx: 0x%02X\n", rx[0]);
-                    if (rx[0] != 0x00) {
-                        debugf("Failed to erase key\n");
-                    } else {
-                        global_state.game_state--;  // PLAYER_n_INIT_KEY
-                        // TODO SFX ?? wav64_play(&sfx_blip, SFX_CHANNEL);
-                    }
-                }
-#if DEBUG_SHORTCUTS
-                else {
-                    // Add a way to move on in ares
-                    global_state.game_state--;  // PLAYER_n_INIT_KEY
-                    // TODO SFX ?? wav64_play(&sfx_blip, SFX_CHANNEL);
-                }
-#endif
+                send_joybus_command(1, 1, tx, rx);
+                global_state.game_state--;  // PLAYER_n_INIT_KEY
+                // TODO SFX ?? wav64_play(&sfx_blip, SFX_CHANNEL);
             }
             // On selection, copy existing slot into p1_active_slot (or initialize it empty)
             if (pressed[global_state.player].start) {

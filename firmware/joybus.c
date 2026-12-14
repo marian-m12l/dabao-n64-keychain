@@ -72,7 +72,6 @@ static void on_bio(uint32_t ev) {
         }
 
         // Push payload length on FIFO3
-        // TODO BIO program should handle empty responses
         bio_push_fifo3(olength*8);
 
         // Push response buffer on FIFO2

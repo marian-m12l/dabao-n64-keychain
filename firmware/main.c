@@ -12,6 +12,8 @@
 
 static uint8_t aes_key[AES_KEY_256];
 static uint8_t key_id;
+static volatile uint8_t renew_key;
+static volatile bool erase_key;
 
 
 static bool is_keyslot_empty(uint8_t* slot) {
@@ -36,16 +38,17 @@ static bool generate_and_store_aes_key(uint8_t key_id) {
 }
 
 static void load_aes_key() {
-    key_id = aes_key[0];
     aes_set_key(aes_key, AES_KEY_256);
+    key_id = aes_key[0];
     memset(aes_key, 0, AES_KEY_256);
 }
 
 static bool erase_aes_key() {
-    key_id = 0;
     memset(aes_key, 0, AES_KEY_256);
     aes_set_key(aes_key, AES_KEY_256);
-    return rram_erase_page(KEYSLOT);
+    int rc = rram_erase_page(KEYSLOT);
+    key_id = 0;
+    return rc;
 }
 
 static uint32_t joybus_handler(uint32_t ilen, uint8_t* in, uint8_t* out) {
@@ -60,14 +63,15 @@ static uint32_t joybus_handler(uint32_t ilen, uint8_t* in, uint8_t* out) {
             out[2] = key_id;
             return 3;
         case JOYBUS_COMMAND_ID_KEYCHAIN_INIT: {
-            bool ok = generate_and_store_aes_key(in[1]);
-            load_aes_key();
-            out[0] = ok & 0xff;
+            // Async operation. N64 must poll IDENTIFY command until key_id is updated
+            renew_key = in[1];
+            out[0] = 0x00;
             return 1;
         }
         case JOYBUS_COMMAND_ID_KEYCHAIN_ERASE: {
-            bool ok = erase_aes_key();
-            out[0] = ok & 0xff;
+            // Async operation. N64 must poll IDENTIFY command until key_id is cleared
+            erase_key = true;
+            out[0] = 0x00;
             return 1;
         }
         case JOYBUS_COMMAND_ID_KEYCHAIN_CIPHER: {
@@ -103,6 +107,14 @@ int main(void)
     bio_joybus_init(joybus_handler);
 
     while (1) {
-        __asm__ volatile ("wfi");
+        if (renew_key != 0) {
+            generate_and_store_aes_key(renew_key);
+            load_aes_key();
+            renew_key = 0;
+        }
+        if (erase_key) {
+            erase_aes_key();
+            erase_key = false;
+        }
     }
 }

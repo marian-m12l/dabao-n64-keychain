@@ -623,9 +623,26 @@ static void update() {
                 debugf("Generate new key\n");
                 uint8_t tx[2] = { 0xda, global_state.key_id };
                 uint8_t rx[1];
-                send_joybus_command(2, 1, tx, rx);
-                global_state.game_state++;  // PLAYER_n_SELECT;
-                wav64_play(&sfx_blip, SFX_CHANNEL);
+                bool ok = send_joybus_command(2, 1, tx, rx);
+                bool done;
+                if (ok) {
+                    // Poll until info command returns the expected key id
+                    uint8_t txid[1] = { JOYBUS_COMMAND_ID_IDENTIFY };
+                    uint8_t rxid[3];
+                    for (int i=5; i>0; i++) {
+                        bool okid = send_joybus_command(1, 3, txid, rxid);
+                        if (okid && rxid[0] == 0xda && rxid[1] == 0xba && rxid[2] == global_state.key_id) {
+                            global_state.game_state++;  // PLAYER_n_SELECT;
+                            wav64_play(&sfx_blip, SFX_CHANNEL);
+                            done = true;
+                            break;
+                        }
+                    }
+                }
+                // Failed to init key
+                if (!done) {
+                    wav64_play(&sfx_denied, SFX_CHANNEL);
+                }
             }
             break;
         }
@@ -670,9 +687,26 @@ static void update() {
                 global_state.key_id = 0;
                 uint8_t tx[1] = { 0xad };
                 uint8_t rx[1];
-                send_joybus_command(1, 1, tx, rx);
-                global_state.game_state--;  // PLAYER_n_INIT_KEY
-                // TODO SFX ?? wav64_play(&sfx_blip, SFX_CHANNEL);
+                bool ok = send_joybus_command(1, 1, tx, rx);
+                bool done;
+                if (ok) {
+                    // Poll until info command returns the expected key id
+                    uint8_t txid[1] = { JOYBUS_COMMAND_ID_IDENTIFY };
+                    uint8_t rxid[3];
+                    for (int i=5; i>0; i++) {
+                        bool okid = send_joybus_command(1, 3, txid, rxid);
+                        if (okid && rxid[0] == 0xda && rxid[1] == 0xba && rxid[2] == 0x00) {
+                            global_state.game_state--;  // PLAYER_n_INIT_KEY
+                            wav64_play(&sfx_blip, SFX_CHANNEL);
+                            done = true;
+                            break;
+                        }
+                    }
+                }
+                // Failed to erase key
+                if (!done) {
+                    wav64_play(&sfx_denied, SFX_CHANNEL);
+                }
             }
             // On selection, copy existing slot into p1_active_slot (or initialize it empty)
             if (pressed[global_state.player].start) {
